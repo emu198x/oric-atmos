@@ -1,6 +1,6 @@
 //! Firmware identity is selected by the ROM profile, never shared implicitly.
+use emu198x_runtime_oric_atmos::{BIOS_FIRMWARE_ID, Model, ORIC1_FIRMWARE_ID, OricRuntime};
 use emu198x_shell::{FirmwareImage, FirmwareSet, MachineCore, MachineError};
-use runtime_oric_atmos::{BIOS_FIRMWARE_ID, Model, ORIC1_FIRMWARE_ID, OricRuntime};
 #[test]
 fn each_profile_requires_its_own_firmware_and_names_size_errors() {
     for (model, id, other) in [

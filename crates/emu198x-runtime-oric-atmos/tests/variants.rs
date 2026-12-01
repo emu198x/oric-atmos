@@ -1,9 +1,9 @@
 //! Switching installs the selected machine and clears its loaded cassette.
+use emu198x_runtime_oric_atmos::{BIOS_FIRMWARE_ID, Model, OricModel, OricRuntime};
 use emu198x_shell::{
     FamilyRuntime, FirmwareImage, FirmwareSet, HeadlessSession, MachineCore, MediaImage, MediaKind,
     MediaSet, ResetKind,
 };
-use runtime_oric_atmos::{BIOS_FIRMWARE_ID, Model, OricModel, OricRuntime};
 
 #[test]
 fn catalogue_switches_real_models_and_preserves_media_on_failure() {

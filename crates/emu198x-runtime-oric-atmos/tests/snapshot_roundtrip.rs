@@ -6,10 +6,10 @@
 //! the shared `MachineCore` surface, so it needs no firmware and runs on every
 //! push.
 
+use emu198x_runtime_oric_atmos::{Model, OricRuntime};
 use emu198x_shell::{
     HostIo, MachineCore, MachineTime, NullAudioSink, NullFrameSink, NullTraceSink,
 };
-use runtime_oric_atmos::{Model, OricRuntime};
 
 const MODEL: Model = Model::Oric1;
 const WARMUP: u64 = 50_000;

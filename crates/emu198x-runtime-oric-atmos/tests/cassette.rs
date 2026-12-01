@@ -1,5 +1,5 @@
+use emu198x_runtime_oric_atmos::{Model, OricRuntime};
 use emu198x_shell::{MachineCore, MachineError, MediaImage, MediaKind, MediaSet, ResetKind};
-use runtime_oric_atmos::{Model, OricRuntime};
 
 fn tap() -> Vec<u8> {
     vec![

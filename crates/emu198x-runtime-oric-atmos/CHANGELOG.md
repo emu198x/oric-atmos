@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- First release under the `emu198x-runtime-oric-atmos` name. Until now the crate was
+  `runtime-oric-atmos`, versioned with the Emu198x suite and unpublished.
+
 ## [0.2.0](https://github.com/emu198x/emu198x/releases/tag/runtime-oric-atmos-v0.2.0) - 2026-06-04
 
 ### Added

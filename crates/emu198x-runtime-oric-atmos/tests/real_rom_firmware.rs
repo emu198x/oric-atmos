@@ -1,6 +1,6 @@
 //! Strict opt-in original-ROM regressions. No firmware is bundled.
+use emu198x_runtime_oric_atmos::{Model, OricRuntime};
 use emu198x_shell::{FirmwareImage, FirmwareSet};
-use runtime_oric_atmos::{Model, OricRuntime};
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 const BASIC10: &str = "83d341dab126092f7a6d56f6a92bca0643ff3aa6529d896085004f958c9be2ff";

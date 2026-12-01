@@ -1,7 +1,7 @@
 //! Family-owned query surface for the Oric runtime.
 
+use emu198x_machine_oric_atmos::OricAtmos;
 use emu198x_shell::{QueryError, QueryResult, SessionQueryProvider};
-use machine_oric_atmos::OricAtmos;
 use serde_json::json;
 
 use crate::runtime::OricRuntime;

@@ -19,7 +19,7 @@
 
 use std::path::PathBuf;
 
-use machine_oric_atmos::{OricAtmos, OricModel};
+use emu198x_machine_oric_atmos::{OricAtmos, OricModel};
 
 /// What paper attribute `$16` renders — paper 6. The power-on frame is
 /// black, so this cannot appear unless the firmware ran.

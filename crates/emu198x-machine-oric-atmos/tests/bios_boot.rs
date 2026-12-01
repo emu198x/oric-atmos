@@ -4,7 +4,7 @@ use std::env;
 use std::fs;
 use std::path::PathBuf;
 
-use machine_oric_atmos::{OricAtmos, OricModel};
+use emu198x_machine_oric_atmos::{OricAtmos, OricModel};
 
 fn rom_path() -> Option<PathBuf> {
     if let Ok(p) = env::var("EMU198X_ORIC_ATMOS_ROM") {
@@ -64,7 +64,7 @@ fn rom_boots_to_initial_screen() {
 
 /// Type `text` on the matrix, a key at a time, holding each for a few frames
 /// so the ROM's keyboard scan sees it. Positions are the Atmos matrix
-/// (`runtime-oric-atmos` `key_to_matrix`).
+/// (`emu198x-runtime-oric-atmos` `key_to_matrix`).
 fn type_text(sys: &mut OricAtmos, text: &str) {
     for c in text.chars() {
         let (col, row) = match c {

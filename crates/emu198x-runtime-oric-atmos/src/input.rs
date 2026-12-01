@@ -24,8 +24,8 @@
 //! One [`ControllerCache`] mirror per port re-applies the whole state on each
 //! event.
 
+use emu198x_machine_oric_atmos::OricAtmos;
 use emu198x_shell::InputEvent;
-use machine_oric_atmos::OricAtmos;
 
 /// Host-side mirror of one IJK stick: four directions plus the fire button,
 /// re-applied via [`OricAtmos::set_joystick`] on every event.
@@ -236,7 +236,7 @@ mod tests {
 
     #[test]
     fn button_events_drive_the_ijk_sticks() {
-        use machine_oric_atmos::OricModel;
+        use emu198x_machine_oric_atmos::OricModel;
         let mut m = OricAtmos::new(vec![0u8; 0x4000], OricModel::Atmos);
         let mut cache = ControllerCache::default();
 

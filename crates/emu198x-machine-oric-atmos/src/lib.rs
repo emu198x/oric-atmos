@@ -1,7 +1,7 @@
 //! Oric-1 / Oric Atmos machine wiring.
 //!
 //! Fresh-write against the workspace pin-driven bus pattern (RULES.md
-//! rule 6). The donor at `Emu198x-Oldest/crates/machine-oric-atmos`
+//! rule 6). The donor at `Emu198x-Oldest/crates/emu198x-machine-oric-atmos`
 //! used the deprecated `emu_core::Bus` callback and could not port
 //! directly; this file uses it as a system spec — VIA at `$0300-$03FF`,
 //! AY-via-VIA routing through CA2 (BC1) and CB2 (BDIR), 8×8 keyboard

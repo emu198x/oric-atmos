@@ -1,11 +1,11 @@
 //! Runtime wrapper for the Oric-1 / Atmos.
 
+use emu198x_machine_oric_atmos::{FB_HEIGHT, FB_WIDTH, OricAtmos, OricModel};
 use emu198x_shell::{
     AudioPacket, CapabilitySet, ControlCommand, FirmwareSet, FramePacket, HostIo, MachineCore,
     MachineError, MachineProfile, MachineTime, MediaKind, MediaSet, PixelFormat, ResetKind,
     RunResult, StopReason,
 };
-use machine_oric_atmos::{FB_HEIGHT, FB_WIDTH, OricAtmos, OricModel};
 
 use crate::input::apply_input_event;
 use crate::profiles::{Model, profile_for};

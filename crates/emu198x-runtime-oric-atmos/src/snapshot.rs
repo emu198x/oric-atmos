@@ -6,8 +6,8 @@
 //! shape: a borrowing envelope for encode (no clone), an owning envelope for
 //! decode.
 
+use emu198x_machine_oric_atmos::OricAtmos;
 use emu198x_shell::{MachineCore, MachineError, MachineTime};
-use machine_oric_atmos::OricAtmos;
 use serde::{Deserialize, Serialize};
 
 use crate::runtime::OricRuntime;
@@ -154,7 +154,7 @@ mod tests {
         assert!(restored.serial_card());
         let command = restored
             .machine()
-            .and_then(machine_oric_atmos::OricAtmos::acia_registers)
+            .and_then(emu198x_machine_oric_atmos::OricAtmos::acia_registers)
             .map(|registers| registers.command);
         assert_eq!(command, Some(0x0B));
     }
