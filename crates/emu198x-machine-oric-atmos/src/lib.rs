@@ -1530,4 +1530,5 @@ mod tests {
 }
 
 #[cfg(test)]
+#[path = "../tests/support/csave_replay.rs"]
 mod csave_replay;
