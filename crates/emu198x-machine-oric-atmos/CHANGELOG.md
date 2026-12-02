@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.48.9](https://github.com/emu198x/oric-atmos/compare/emu198x-machine-oric-atmos-v0.48.8...emu198x-machine-oric-atmos-v0.48.9) - 2026-12-02
+
+### Added
+
+- *(oric)* record and export cassette saves
+
 ### Changed
 
 - First release under the `emu198x-machine-oric-atmos` name. Until now the crate was

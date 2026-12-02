@@ -259,7 +259,7 @@ dependencies = [
 
 [[package]]
 name = "emu198x-machine-oric-atmos"
-version = "0.48.8"
+version = "0.48.9"
 dependencies = [
  "emu198x-gi-ay-3-8912",
  "emu198x-mos-6502",
@@ -299,7 +299,7 @@ dependencies = [
 
 [[package]]
 name = "emu198x-runtime-oric-atmos"
-version = "0.48.8"
+version = "0.48.9"
 dependencies = [
  "emu198x-machine-oric-atmos",
  "emu198x-shell",
