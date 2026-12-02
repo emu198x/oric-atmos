@@ -3,6 +3,7 @@
 mod input;
 mod profiles;
 mod queries;
+mod recording;
 mod runtime;
 mod snapshot;
 

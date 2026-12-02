@@ -198,11 +198,11 @@ impl OricRuntime {
     /// The Oric framebuffer is a fixed `FB_WIDTH × FB_HEIGHT`, allocated once
     /// in `blank`; `rebuild_machine` never resizes it, so neither does this —
     /// it only refills the RGBA buffer from the restored machine's pixels.
-    pub(crate) fn set_machine(&mut self, machine: Option<OricAtmos>) {
+    pub(crate) fn set_machine(&mut self, machine: Option<Box<OricAtmos>>) {
         if let Some(machine) = &machine {
             self.serial_card = machine.has_serial_port();
         }
-        self.machine = machine.map(Box::new);
+        self.machine = machine;
         self.update_rgba_framebuffer();
     }
 
@@ -373,6 +373,24 @@ impl MachineCore for OricRuntime {
         }
         Ok(())
     }
+    fn export_media(&self, slot: &str, format: &str) -> Result<Vec<u8>, MachineError> {
+        if slot != "tape-1" {
+            return Err(MachineError::UnknownMediaSlot {
+                slot: slot.to_owned(),
+            });
+        }
+        if format != "tap" {
+            return Err(MachineError::InvalidRequest {
+                reason: format!("Oric cassette export requires tap, got {format}"),
+            });
+        }
+        let machine = self.machine().ok_or_else(|| MachineError::InvalidRequest {
+            reason: "Oric cassette export requires a running machine".into(),
+        })?;
+        crate::recording::export_tap(machine.tape_recording())
+            .map_err(|reason| MachineError::InvalidRequest { reason })
+    }
+
     fn run_frame(&mut self, host: &mut HostIo<'_>) -> Result<RunResult, MachineError> {
         self.run_window(MachineTime::new(u64::MAX), true, host)
     }

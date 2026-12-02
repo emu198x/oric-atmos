@@ -158,3 +158,274 @@ fn wrong_rom_and_mutated_images_cannot_pass_the_oric1_reference() {
     );
     println!("wrong-ROM identity, one-byte mutation and incorrect STR$ expectation all rejected");
 }
+
+mod cassette_recording {
+    use super::{BASIC10, BASIC11, fixture, screen};
+    use emu198x_runtime_oric_atmos::{Model, OricRuntime};
+    use emu198x_shell::script::{ScriptError, ScriptMediaKind, ScriptStep};
+    use emu198x_shell::{HeadlessSession, MachineCore, SessionError};
+    use std::path::{Path, PathBuf};
+
+    type Session = HeadlessSession<OricRuntime>;
+
+    const MARKER: [u8; 16] = [
+        0x6d, 0x2a, 0x9f, 0x53, 0x04, 0x7b, 0xb1, 0xec, 0x1d, 0xa8, 0x50, 0xd7, 0x2c, 0x46, 0x91,
+        0xfe,
+    ];
+
+    struct Exports(PathBuf);
+
+    impl Exports {
+        fn new() -> Self {
+            let path =
+                std::env::temp_dir().join(format!("oric-cassette-replay-{}", std::process::id()));
+            std::fs::create_dir(&path).expect("create isolated export directory");
+            Self(path)
+        }
+    }
+
+    impl Drop for Exports {
+        fn drop(&mut self) {
+            std::fs::remove_dir_all(&self.0).expect("remove replay exports");
+        }
+    }
+
+    fn session(model: Model, rom: &[u8]) -> Session {
+        Session::new(
+            OricRuntime::new(model, rom.to_vec()).expect("stock ROM"),
+            19_968,
+        )
+    }
+
+    fn boot(model: Model, rom: &[u8]) -> Session {
+        let mut session = session(model, rom);
+        session.run_frames(200).expect("boot ROM");
+        session
+    }
+
+    fn type_line(session: &mut Session, line: &str) {
+        // These reference ROMs put quote on the matrix chord the UK
+        // Atmos typing table calls @.
+        let line = line.replace('"', "@");
+        ScriptStep::TypeString {
+            text: format!("{line}\n"),
+            hold_frames: Some(4),
+            settle_frames: Some(0),
+        }
+        .execute(session)
+        .expect("type through the keyboard matrix");
+    }
+
+    fn mount(session: &mut Session, path: &Path) {
+        ScriptStep::LoadMedia {
+            slot: "tape-1".into(),
+            kind: ScriptMediaKind::Tape,
+            path: path.to_owned(),
+            writable: false,
+            cart_type: None,
+        }
+        .execute(session)
+        .expect("mount TAP file");
+    }
+
+    fn export(session: &mut Session, path: &Path) -> Result<(), ScriptError> {
+        ScriptStep::ExportMedia {
+            slot: "tape-1".into(),
+            format: "tap".into(),
+            path: path.to_owned(),
+        }
+        .execute(session)
+    }
+
+    fn fill(session: &mut Session, start: u16, bytes: [u8; 16]) {
+        let machine = session.machine_mut().machine_mut().expect("live machine");
+        for (addr, byte) in (start..).zip(bytes) {
+            machine.poke(addr, byte);
+        }
+    }
+
+    fn read(session: &Session, start: u16) -> [u8; 16] {
+        let machine = session.machine().machine().expect("live machine");
+        std::array::from_fn(|offset| machine.peek(start + u16::try_from(offset).expect("offset")))
+    }
+
+    #[track_caller]
+    fn finish(session: &mut Session) {
+        let machine = session.machine_mut().machine_mut().expect("live machine");
+        let deadline = machine.cpu_cycles() + 1_000_000;
+        while machine.tape_recording().active().is_empty() && machine.cpu_cycles() < deadline {
+            machine.step_instruction();
+        }
+        assert!(
+            !machine.tape_recording().active().is_empty(),
+            "ROM must start the relay:\n{}",
+            screen(session.machine())
+        );
+        let machine = session.machine_mut().machine_mut().expect("live machine");
+        let deadline = machine.cpu_cycles() + 40_000_000;
+        while !machine.tape_recording().active().is_empty() {
+            assert!(
+                machine.cpu_cycles() < deadline,
+                "the ROM must stop the motor"
+            );
+            machine.step_instruction();
+        }
+    }
+
+    fn step_into_recording(session: &mut Session, run_count: usize) {
+        let machine = session.machine_mut().machine_mut().expect("live machine");
+        let deadline = machine.cpu_cycles() + 4_000_000;
+        let mut max_runs = 0;
+        loop {
+            let runs = machine.tape_recording().active();
+            max_runs = max_runs.max(runs.len());
+            if runs.len() >= run_count
+                && runs
+                    .last()
+                    .is_some_and(|run| (40..180).contains(&run.cycles()))
+            {
+                break;
+            }
+            if machine.cpu_cycles() >= deadline {
+                let recorded = machine.tape_recording().completed().last().map(Vec::len);
+                panic!(
+                    "no live pulse at {run_count}, saw {max_runs}, last completed {recorded:?}:\n{}",
+                    screen(session.machine())
+                );
+            }
+            machine.step_instruction();
+        }
+    }
+
+    fn recording_round_trip() {
+        let exports = Exports::new();
+        for (model, name, hash) in [
+            (Model::Atmos, "basic11b.rom", BASIC11),
+            (Model::Oric1, "basic10.rom", BASIC10),
+        ] {
+            let rom = fixture(name, hash);
+            let mut source = boot(model, &rom);
+            let old_tape = exports.0.join("original.tap");
+            let original = [
+                0x16, 0x16, 0x16, 0x24, 0, 0, 0x80, 0, 0x40, 0, 0x40, 0, 0, b'T', 0, 0x60,
+            ];
+            std::fs::write(&old_tape, original).expect("existing source TAP");
+            mount(&mut source, &old_tape);
+            fill(&mut source, 0x5000, MARKER);
+            type_line(&mut source, "CSAVE\"X\",A20480,E20495");
+            assert!(source.machine().export_media("tape-1", "tap").is_err());
+
+            let mut states = Vec::new();
+            if model == Model::Atmos {
+                // Leader, header, and payload of the 259-byte-leader fast stream.
+                for point in [1000, 7080, 7400] {
+                    step_into_recording(&mut source, point);
+                    states.push(
+                        source
+                            .snapshot_bytes()
+                            .expect("snapshot partway through a pulse"),
+                    );
+                }
+            }
+            finish(&mut source);
+            let expected_tap = source
+                .machine()
+                .export_media("tape-1", "tap")
+                .expect("fast export");
+            let expected_trace = source.machine().machine().expect("live").tape_recording();
+            for bytes in states {
+                let mut restored = session(model, &rom);
+                restored.restore_snapshot(&bytes).expect("resume recording");
+                finish(&mut restored);
+                assert_eq!(
+                    restored.machine().machine().expect("live").tape_recording(),
+                    expected_trace
+                );
+                assert_eq!(
+                    restored
+                        .machine()
+                        .export_media("tape-1", "tap")
+                        .expect("restored tape"),
+                    expected_tap
+                );
+            }
+
+            // A slow block and a BASIC file follow the first capture in the same session.
+            let mut other = MARKER;
+            other.reverse();
+            fill(&mut source, 0x5100, other);
+            type_line(&mut source, "CSAVE\"Y\",A20736,E20751,S");
+            finish(&mut source);
+            type_line(&mut source, "10 PRINT 1234");
+            type_line(&mut source, "CSAVE\"Z\"");
+            finish(&mut source);
+
+            assert!(matches!(
+                export(&mut source, &old_tape),
+                Err(ScriptError::Session(SessionError::Io(error))) if error.kind() == std::io::ErrorKind::AlreadyExists
+            ));
+            assert_eq!(std::fs::read(&old_tape).expect("original source"), original);
+            let path = exports.0.join(format!("{name}.tap"));
+            let tick = source.machine().time();
+            export(&mut source, &path).expect("export recording to a new TAP path");
+            assert_eq!(source.machine().time(), tick);
+            let bytes = std::fs::read(&path).expect("read the exported file");
+            let mut restored = session(model, &rom);
+            let completed_snapshot = source
+                .snapshot_bytes()
+                .expect("completed recording snapshot");
+            restored
+                .restore_snapshot(&completed_snapshot)
+                .expect("restore completed recording");
+            assert_eq!(
+                restored
+                    .machine()
+                    .export_media("tape-1", "tap")
+                    .expect("restored output"),
+                bytes
+            );
+            let files = format198x_tangerine_oric_tap::decode(&bytes).expect("ordinary TAP");
+            assert_eq!(
+                files
+                    .iter()
+                    .map(|file| file.name.as_slice())
+                    .collect::<Vec<_>>(),
+                [b"X", b"Y", b"Z"]
+            );
+            assert_eq!(files[0].data, MARKER);
+            assert_eq!(files[1].data, other);
+
+            let mut playback = boot(model, &rom);
+            assert_ne!(read(&playback, 0x5000), MARKER);
+            assert_ne!(read(&playback, 0x5100), other);
+            mount(&mut playback, &path);
+            for (load, address, expected) in [
+                ("CLOAD\"X\"", 0x5000, MARKER),
+                ("CLOAD\"Y\"", 0x5100, other),
+            ] {
+                type_line(&mut playback, load);
+                playback.run_frames(350).expect("load recorded memory");
+                assert_eq!(read(&playback, address), expected, "{name}: {load}");
+            }
+            type_line(&mut playback, "CLOAD\"Z\"");
+            playback.run_frames(350).expect("load recorded BASIC");
+            type_line(&mut playback, "RUN");
+            let text = screen(playback.machine());
+            assert!(
+                text.lines().any(|line| line.trim() == "1234"),
+                "{name}: {text}"
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "FIXTURE: needs verified BASIC 1.0 and 1.1 ROMs in EMU198X_ORIC_REFERENCE_ROM_DIR"]
+    fn recording_exports_and_reloads_from_the_shared_session() {
+        std::thread::Builder::new()
+            .stack_size(16 * 1024 * 1024)
+            .spawn(recording_round_trip)
+            .expect("spawn ROM replay")
+            .join()
+            .expect("ROM replay");
+    }
+}
