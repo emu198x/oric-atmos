@@ -1528,3 +1528,6 @@ mod tests {
         assert_ne!(pa & 0x20, 0, "no IJK drive while PB4 is not a low output");
     }
 }
+
+#[cfg(test)]
+mod csave_replay;
