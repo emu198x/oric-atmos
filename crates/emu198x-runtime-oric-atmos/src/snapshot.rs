@@ -6,7 +6,7 @@
 //! shape: a borrowing envelope for encode (no clone), an owning envelope for
 //! decode.
 
-use emu198x_machine_oric_atmos::OricAtmos;
+use emu198x_machine_oric_atmos::{OricAtmos, TapeRecording};
 use emu198x_shell::{MachineCore, MachineError, MachineTime};
 use serde::{Deserialize, Serialize};
 
@@ -18,11 +18,13 @@ use crate::runtime::OricRuntime;
 // Version 7 preserves the VIA timer 2 load phase (#1677).
 // Version 8 adds the optional 6551 serial card and its crystal remainder
 // (#1303).
-const SNAPSHOT_VERSION: u16 = 8;
+// Version 9 appends the cassette recorder to the version-8 machine payload.
+const SNAPSHOT_VERSION: u16 = 9;
+const LEGACY_VERSION: u16 = 8;
 
 /// Borrowing envelope used during encode — avoids cloning the live machine.
 #[derive(Serialize)]
-struct OricRuntimeSnapshotRefV2<'a> {
+struct SnapshotRefV8<'a> {
     version: u16,
     time: u64,
     model_id: &'a str,
@@ -31,19 +33,29 @@ struct OricRuntimeSnapshotRefV2<'a> {
 
 /// Owning envelope used during decode.
 #[derive(Deserialize)]
-struct OricRuntimeSnapshotV2 {
+struct SnapshotV8 {
     version: u16,
     time: u64,
     model_id: String,
-    machine: Option<OricAtmos>,
+    machine: Option<Box<OricAtmos>>,
+}
+
+#[derive(Serialize)]
+struct SnapshotRefV9<'a> {
+    core: SnapshotRefV8<'a>,
+    recording: Option<&'a TapeRecording>,
 }
 
 pub(crate) fn encode(runtime: &OricRuntime) -> Result<Vec<u8>, MachineError> {
-    let snapshot = OricRuntimeSnapshotRefV2 {
-        version: SNAPSHOT_VERSION,
-        time: runtime.time().get(),
-        model_id: runtime.model().model_id(),
-        machine: runtime.machine(),
+    let machine = runtime.machine();
+    let snapshot = SnapshotRefV9 {
+        core: SnapshotRefV8 {
+            version: SNAPSHOT_VERSION,
+            time: runtime.time().get(),
+            model_id: runtime.model().model_id(),
+            machine,
+        },
+        recording: machine.map(OricAtmos::tape_recording),
     };
     postcard::to_allocvec(&snapshot).map_err(|reason| MachineError::InvalidSnapshot {
         reason: format!("encode failed: {reason}"),
@@ -51,22 +63,35 @@ pub(crate) fn encode(runtime: &OricRuntime) -> Result<Vec<u8>, MachineError> {
 }
 
 pub(crate) fn decode(runtime: &mut OricRuntime, bytes: &[u8]) -> Result<(), MachineError> {
-    // Reject an incompatible layout before postcard reads its chip state.
-    let (version, _) = postcard::take_from_bytes::<u16>(bytes).map_err(|reason| {
+    fn failed(reason: postcard::Error) -> MachineError {
         MachineError::InvalidSnapshot {
             reason: format!("decode failed: {reason}"),
         }
-    })?;
-    if version != SNAPSHOT_VERSION {
+    }
+
+    let (version, _) = postcard::take_from_bytes::<u16>(bytes).map_err(failed)?;
+    if !matches!(version, LEGACY_VERSION | SNAPSHOT_VERSION) {
         return Err(MachineError::InvalidSnapshot {
-            reason: format!("unsupported snapshot version {version}; expected {SNAPSHOT_VERSION}"),
+            reason: format!(
+                "unsupported snapshot version {version}; expected {LEGACY_VERSION} or {SNAPSHOT_VERSION}"
+            ),
         });
     }
-    let snapshot: OricRuntimeSnapshotV2 =
-        postcard::from_bytes(bytes).map_err(|reason| MachineError::InvalidSnapshot {
-            reason: format!("decode failed: {reason}"),
-        })?;
-    debug_assert_eq!(snapshot.version, SNAPSHOT_VERSION);
+    let (mut snapshot, remaining) =
+        postcard::take_from_bytes::<SnapshotV8>(bytes).map_err(failed)?;
+    if version == SNAPSHOT_VERSION {
+        let (recording, trailing) =
+            postcard::take_from_bytes::<Option<TapeRecording>>(remaining).map_err(failed)?;
+        if !trailing.is_empty() || recording.is_some() != snapshot.machine.is_some() {
+            return Err(MachineError::InvalidSnapshot {
+                reason: "invalid cassette recording payload".into(),
+            });
+        }
+        if let (Some(machine), Some(recording)) = (&mut snapshot.machine, recording) {
+            machine.restore_tape_recording(recording);
+        }
+    }
+    debug_assert_eq!(snapshot.version, version);
     if snapshot.model_id != runtime.model().model_id() {
         return Err(MachineError::InvalidSnapshot {
             reason: format!(
@@ -83,16 +108,17 @@ pub(crate) fn decode(runtime: &mut OricRuntime, bytes: &[u8]) -> Result<(), Mach
 
 #[cfg(test)]
 mod tests {
-    use super::{OricRuntimeSnapshotRefV2, decode};
+    use super::{SnapshotRefV8, decode};
     use crate::profiles::Model;
     use crate::runtime::OricRuntime;
     use emu198x_shell::MachineError;
+    use sha2::{Digest, Sha256};
 
     /// A future-version envelope is rejected before any state is touched.
     #[test]
     fn decode_rejects_unsupported_version() {
         let mut runtime = OricRuntime::blank(Model::Atmos);
-        let bytes = postcard::to_allocvec(&OricRuntimeSnapshotRefV2 {
+        let bytes = postcard::to_allocvec(&SnapshotRefV8 {
             version: 999,
             time: 0,
             model_id: runtime.model().model_id(),
@@ -117,12 +143,64 @@ mod tests {
         let mut runtime = OricRuntime::blank(Model::Atmos);
         let before = super::encode(&runtime).expect("snapshot");
         // Deliberately no payload: full deserialisation would fail first.
-        let bytes = postcard::to_allocvec(&(super::SNAPSHOT_VERSION - 1)).expect("version");
+        let bytes = postcard::to_allocvec(&(super::LEGACY_VERSION - 1)).expect("version");
         let err = decode(&mut runtime, &bytes).expect_err("old schema must reject");
         assert!(matches!(err, MachineError::InvalidSnapshot { reason }
-            if reason == format!("unsupported snapshot version {}; expected {}",
-                super::SNAPSHOT_VERSION - 1, super::SNAPSHOT_VERSION)));
+            if reason == format!("unsupported snapshot version {}; expected {} or {}",
+                super::LEGACY_VERSION - 1, super::LEGACY_VERSION, super::SNAPSHOT_VERSION)));
         assert_eq!(super::encode(&runtime).expect("unchanged snapshot"), before);
+    }
+
+    #[test]
+    fn version_eight_restores_machine_with_an_empty_recorder() {
+        std::thread::Builder::new()
+            .stack_size(16 * 1024 * 1024)
+            .spawn(|| {
+                let mut baseline =
+                    OricRuntime::new(Model::Atmos, vec![0; 0x4000]).expect("runtime");
+                baseline.machine_mut().expect("machine").poke(0x5000, 0x6d);
+                baseline.set_time(emu198x_shell::MachineTime::new(123));
+                let bytes = postcard::to_allocvec(&SnapshotRefV8 {
+                    version: super::LEGACY_VERSION,
+                    time: 123,
+                    model_id: Model::Atmos.model_id(),
+                    machine: baseline.machine(),
+                })
+                .expect("version 8 envelope");
+                // SHA-256 of this state written by 8710236's v8 runtime.
+                let digest: String = Sha256::digest(&bytes)
+                    .iter()
+                    .map(|byte| format!("{byte:02x}"))
+                    .collect();
+                assert_eq!(
+                    digest,
+                    "4c9815d19b71c18b5bb575ba9d67bc7918662472747c114cd78ed972e46689d8"
+                );
+                let mut restored = OricRuntime::blank(Model::Atmos);
+                decode(&mut restored, &bytes).expect("legacy restore");
+                let machine = restored.machine().expect("restored machine");
+                assert_eq!(machine.peek(0x5000), 0x6d);
+                assert!(machine.tape_recording().active().is_empty());
+                assert!(machine.tape_recording().completed().is_empty());
+                assert_eq!(emu198x_shell::MachineCore::time(&restored).get(), 123);
+            })
+            .expect("spawn")
+            .join()
+            .expect("restore test");
+    }
+
+    #[test]
+    fn version_nine_rejects_missing_and_trailing_recording_data() {
+        let mut runtime = OricRuntime::blank(Model::Atmos);
+        let original = super::encode(&runtime).expect("empty version 9 envelope");
+        let mut damaged = original.clone();
+        damaged.push(0);
+        assert!(decode(&mut runtime, &damaged).is_err());
+        assert!(decode(&mut runtime, &original[..original.len() - 1]).is_err());
+        assert_eq!(
+            super::encode(&runtime).expect("unchanged snapshot"),
+            original
+        );
     }
 
     /// The serial card and its registers come back with the machine, and the

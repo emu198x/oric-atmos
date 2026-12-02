@@ -119,9 +119,11 @@ use serde::{Deserialize, Serialize};
 use serde_big_array::BigArray;
 
 mod expansion_port;
+mod recording;
 mod serial;
 mod tape;
 use expansion_port::{BusTarget, ExpansionLines};
+pub use recording::{TapeRecording, TapeRun};
 use tape::TapeDeck;
 
 /// Framebuffer width: 240 pixels, 40 columns of 6.
@@ -246,7 +248,8 @@ struct JoyState {
 /// Fully serialisable for save-states: the 6502, the VIA 6522, the AY-3-8910
 /// PSG, RAM, and the framebuffer all carry live state. `ay_watch` is a
 /// host-side debug capture, not machine state, so it is skipped and defaults
-/// to `None` on restore.
+/// to `None` on restore. The runtime stores cassette recording separately so
+/// the machine payload remains compatible with existing snapshots.
 #[derive(Serialize, Deserialize)]
 pub struct OricAtmos {
     cpu: M6502,
@@ -284,6 +287,8 @@ pub struct OricAtmos {
     #[serde(skip)]
     ay_watch: Option<AyWriteWatch>,
     tape: Option<TapeDeck>,
+    #[serde(skip)]
+    tape_recording: TapeRecording,
     /// An optional 6551 ACIA serial card at `$031C-$031F`. See [`serial`].
     acia: Option<Acia6551>,
     /// Crystal ticks owed to the ACIA, carried between CPU cycles: its
@@ -322,6 +327,7 @@ impl OricAtmos {
             expansion: ExpansionLines::default(),
             ay_watch: None,
             tape: None,
+            tape_recording: TapeRecording::default(),
             acia: None,
             acia_xtal_remainder: 0,
         }
@@ -429,6 +435,11 @@ impl OricAtmos {
         }
         let previous_controls = self.ay_control_levels();
         self.via.tick();
+        let direction = self.via.peek(0x02);
+        let motor = self.via.orb() & direction & 0x40 != 0;
+        let pb7 =
+            (motor && direction & 0x80 != 0).then(|| self.via.port_b_drive_state() & 0x80 != 0);
+        self.tape_recording.sample(motor, pb7);
         self.process_ay_control_change(previous_controls);
         self.psg.tick();
         self.advance_acia();
@@ -824,6 +835,17 @@ impl OricAtmos {
     /// Insert a validated Oric TAP byte stream into the cassette deck.
     pub fn insert_tape(&mut self, bytes: Vec<u8>) {
         self.tape = Some(TapeDeck::new(bytes));
+    }
+
+    /// The live cassette output, independent of the mounted playback image.
+    #[must_use]
+    pub fn tape_recording(&self) -> &TapeRecording {
+        &self.tape_recording
+    }
+
+    /// Install the cassette output from the runtime snapshot envelope.
+    pub fn restore_tape_recording(&mut self, recording: TapeRecording) {
+        self.tape_recording = recording;
     }
 
     /// Whether a cassette image is present.
