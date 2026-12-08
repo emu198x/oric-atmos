@@ -240,18 +240,18 @@ checksum = "edd0f118536f44f5ccd48bcb8b111bdc3de888b58c74639dfb034a357d0f206d"
 
 [[package]]
 name = "emu198x-gi-ay-3-8910"
-version = "0.6.1"
+version = "0.6.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f31e0881240bff8e895d8e4712ce6567f36fb0de65984b5e10d8dcaf922d4247"
+checksum = "4021ee6f30589f680d62437f20d5b8e35d18f5739a68575c9236117534c56e89"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "emu198x-gi-ay-3-8912"
-version = "0.1.0"
+version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "227e01a2eac9d3cba4ec82924900f4c1a23415ceac9ce377b2ad42c912270657"
+checksum = "1d110baac92d43b7c5c15f777caf10067a45d7ccb607bc5dabf99418fa81b111"
 dependencies = [
  "emu198x-gi-ay-3-8910",
  "serde",
@@ -272,27 +272,27 @@ dependencies = [
 
 [[package]]
 name = "emu198x-mos-6502"
-version = "0.6.1"
+version = "0.6.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c611264b627b4afdd7b9a154b43fe9e6d100626973d09a3b35c91563d5490d8c"
+checksum = "af004e091888bf7044a002911a7c2dff317c64e0e65f6e164644ed7d2cb346a2"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "emu198x-mos-acia-6551"
-version = "0.1.0"
+version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b7e0c57f993a99e7bdf3d25ac37b252fa6ca6e68db84fc528df791dc8bf5072e"
+checksum = "3148b5b3de2a927ed6d6fd27c83ef58e3ba1f8db401c3562cc262ee238d6b6fa"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "emu198x-mos-via-6522"
-version = "0.1.0"
+version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "37466e3dea4f77f9357bf975c15fa494eba3db8a4af8278c7f23fe4c9df9a341"
+checksum = "804580dd22cdba0b157f13eba56999854883737067751dcdd169f9557a950e4b"
 dependencies = [
  "serde",
 ]
@@ -312,9 +312,9 @@ dependencies = [
 
 [[package]]
 name = "emu198x-shell"
-version = "0.44.4"
+version = "0.44.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "341a2126892db1678c5731f3e9725455f0bc79913d92621929d026c892790dad"
+checksum = "f61da04ce633a655913ae6da15c811caca266880305ae5d4adc8eba568d0e09a"
 dependencies = [
  "cpal",
  "debug198x",
