@@ -22,4 +22,4 @@ In fast mode a one uses two 210-clock intervals and a zero uses 418 then 210 clo
 cargo test --locked --release -p emu198x-machine-oric-atmos csave_memory_block_waveforms -- --ignored --nocapture
 ```
 
-Set `EMU198X_ORIC_ATMOS_ROM` to the stock ROM if it is stored outside `~/.emu198x/roms/oric/oric.rom`. This probe exercises one completed memory-block recording per speed. The recording feature still needs BASIC, multiple files, motor interruption, partial-pulse restore, and new-file export qualification.
+Set `EMU198X_ORIC_ATMOS_ROM` to the stock ROM if it is stored outside `~/.emu198x/roms/oric/oric.rom`. This probe exercises one completed memory-block recording per speed. BASIC programs, multiple files, restore during a pulse, and TAP export are covered in [the cassette recording plan](2026-12-02-oric-cassette-recording.md).
