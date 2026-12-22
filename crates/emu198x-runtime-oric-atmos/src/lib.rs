@@ -1,6 +1,7 @@
 //! Oric-1 / Atmos family metadata and runtime surface.
 
 mod input;
+mod known_firmware;
 mod profiles;
 mod queries;
 mod recording;
