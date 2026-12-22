@@ -35,6 +35,9 @@ it. Nothing on the bare board drives those lines.
 
 The crates ship no firmware. The caller supplies the 16 KB ROM.
 
+The runtime recognises the ROMs in MAME's `oric1` and `orica` sets by checksum,
+so it finds them in the ROM directory as zips or loose files under any name.
+
 Cassette recording works through the guest's own `CSAVE`. Use it to record a
 BASIC program or a memory block. When the motor stops, export the recording
 with the shared script or MCP command:
