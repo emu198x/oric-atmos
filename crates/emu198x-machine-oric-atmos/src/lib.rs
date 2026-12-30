@@ -367,7 +367,7 @@ impl OricAtmos {
         let start = self.cpu_cycles;
         let frame = self.frame_count;
         while self.frame_count == frame {
-            self.tick_cpu_cycle();
+            self.run_ahead();
         }
         self.cpu_cycles - start
     }
@@ -417,28 +417,88 @@ impl OricAtmos {
         }
     }
 
+    /// Run the CPU ahead of the 6522 and the AY to the end of the frame, or
+    /// until the 6522 could change a pin, painting each line as it ends. An
+    /// access to the 6522 brings both chips up to the CPU first, and ends the
+    /// stretch.
+    fn run_ahead(&mut self) {
+        self.begin_cycle();
+        // With the motor off the deck and the recording hold still. Only the
+        // serial card moves on its own clock.
+        let quiet = if self.acia.is_some() || self.motor_on() {
+            0
+        } else {
+            self.via.quiet_ticks()
+        };
+        if quiet < 2 {
+            self.cpu.tick();
+            self.access_bus();
+            self.finish_cycle();
+            return;
+        }
+        let frame = self.frame_count;
+        for ran in 0..quiet {
+            self.cpu.tick();
+            if self.expansion.decode(self.cpu.addr) == BusTarget::Via {
+                self.via.run(ran);
+                self.psg.run(ran);
+                self.access_bus();
+                self.finish_cycle();
+                return;
+            }
+            self.access_bus();
+            self.cpu_cycles += 1;
+            self.finish_passed_scanlines();
+            if self.frame_count != frame {
+                self.via.run(ran + 1);
+                self.psg.run(ran + 1);
+                return;
+            }
+        }
+        self.via.run(quiet);
+        self.psg.run(quiet);
+    }
+
     fn tick_cpu_cycle(&mut self) {
+        self.begin_cycle();
+        self.cpu.tick();
+        self.access_bus();
+        self.finish_cycle();
+    }
+
+    /// Whether the cassette motor relay is energised: PB6 must be an output
+    /// with its latch high. An input pin's pull-up is not a motor command
+    /// (Oricutron `via_main_w_iorb`).
+    fn motor_on(&self) -> bool {
+        self.via.orb() & self.via.peek(0x02) & 0x40 != 0
+    }
+
+    /// Move the tape, before the CPU's half of the cycle.
+    fn begin_cycle(&mut self) {
+        let motor_on = self.motor_on();
         let previous_controls = self.ay_control_levels();
         if let Some(tape) = &mut self.tape {
-            // The relay is energised only when PB6 is configured as an
-            // output and its latch is high. An input pin's pull-up is not a
-            // motor command (Oricutron `via_main_w_iorb`).
-            let motor_on = self.via.orb() & self.via.peek(0x02) & 0x40 != 0;
             self.via.set_cb1_level(tape.tick(motor_on));
+            self.process_ay_control_change(previous_controls);
         }
-        self.process_ay_control_change(previous_controls);
-        self.cpu.tick();
+    }
+
+    /// Serve the CPU's access for the current cycle.
+    fn access_bus(&mut self) {
         if self.cpu.rw {
             self.cpu.data_in = self.mem_read(self.cpu.addr);
         } else {
             self.mem_write(self.cpu.addr, self.cpu.data);
         }
+    }
+
+    /// Step every other chip past the CPU's access.
+    fn finish_cycle(&mut self) {
         let previous_controls = self.ay_control_levels();
         self.via.tick();
-        let direction = self.via.peek(0x02);
-        let motor = self.via.orb() & direction & 0x40 != 0;
-        let pb7 =
-            (motor && direction & 0x80 != 0).then(|| self.via.port_b_drive_state() & 0x80 != 0);
+        let motor = self.motor_on();
+        let pb7 = (motor && self.via.peek(0x02) & 0x80 != 0)
+            .then(|| self.via.port_b_drive_state() & 0x80 != 0);
         self.tape_recording.sample(motor, pb7);
         self.process_ay_control_change(previous_controls);
         self.psg.tick();
@@ -446,6 +506,10 @@ impl OricAtmos {
         // The card's IRQ and the VIA's share the 6502's open-drain IRQ line.
         self.cpu.irq = self.via.irq || self.acia_irq();
         self.cpu_cycles += 1;
+        self.finish_passed_scanlines();
+    }
+
+    fn finish_passed_scanlines(&mut self) {
         while self.cpu_cycles >= self.frame_start + u64::from((self.raster + 1) * CYCLES_PER_LINE) {
             self.finish_scanline();
         }
@@ -895,6 +959,172 @@ impl OricAtmos {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct Random(u32);
+
+    impl Random {
+        fn below(&mut self, limit: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 17;
+            self.0 ^= self.0 << 5;
+            (self.0 >> 8) as usize % limit
+        }
+
+        fn byte(&mut self) -> u8 {
+            self.below(256) as u8
+        }
+
+        fn pick(&mut self, from: &[u8]) -> u8 {
+            from[self.below(from.len())]
+        }
+    }
+
+    /// LDA #value; STA addr
+    fn store(code: &mut Vec<u8>, value: u8, addr: u16) {
+        code.extend([0xA9, value, 0x8D, addr as u8, (addr >> 8) as u8]);
+    }
+
+    /// Straight-line code that draws, works the 6522 and AY, and waits.
+    fn random_code(random: &mut Random, length: usize, motor: u8) -> Vec<u8> {
+        let mut code = Vec::new();
+        while code.len() < length {
+            match random.below(14) {
+                0 | 1 => {
+                    let addr = 0xA000 + random.below(0x1FE0) as u16;
+                    store(&mut code, random.byte(), addr);
+                }
+                2 => {
+                    let [low, high] = (0xA000 + random.below(0x1EE0) as u16).to_le_bytes();
+                    // LDX #n; loop: TXA; STA addr,X; DEX; BNE loop
+                    code.extend([0xA2, random.byte(), 0x8A, 0x9D, low, high]);
+                    code.extend([0xCA, 0xD0, 0xF9]);
+                }
+                3..=5 => {
+                    // Choose an AY register, then write or read it.
+                    let register = random.pick(&[0, 1, 2, 4, 6, 7, 8, 9, 10, 11, 13, 14]);
+                    store(&mut code, register, 0x030F);
+                    store(&mut code, 0xFF, 0x030C);
+                    store(&mut code, 0xDD, 0x030C);
+                    let value = if register == 7 {
+                        random.byte() | 0x40
+                    } else {
+                        random.byte()
+                    };
+                    store(&mut code, value, 0x030F);
+                    store(&mut code, random.pick(&[0xFD, 0xFD, 0xDF]), 0x030C);
+                    store(&mut code, 0xDD, 0x030C);
+                }
+                6 => store(&mut code, random.byte() & (0xBF | motor), 0x0300),
+                7 => code.extend([
+                    0xAD,
+                    random.pick(&[0, 1, 15]),
+                    0x03,
+                    0x85,
+                    0x80 | random.byte(),
+                ]),
+                8 => {
+                    // Restart Timer 1 or Timer 2.
+                    let register = random.pick(&[5, 9]);
+                    store(&mut code, random.byte(), 0x02FF + u16::from(register));
+                    store(
+                        &mut code,
+                        random.byte() & 0x0F,
+                        0x0300 + u16::from(register),
+                    );
+                }
+                9 => store(
+                    &mut code,
+                    random.pick(&[0x00, 0x40, 0xC0, 0xC0, 0x18]),
+                    0x030B,
+                ),
+                10 => store(&mut code, random.pick(&[0xBB, 0xAA, 0xDD, 0xCC]), 0x030C),
+                11 => {
+                    let register = random.pick(&[4, 5, 8, 9, 13]);
+                    code.extend([0xAD, register, 0x03, 0x85, 0x80 | random.byte()]);
+                }
+                _ => code.extend([0xA2, random.byte(), 0xCA, 0xD0, 0xFD]),
+            }
+        }
+        code
+    }
+
+    #[test]
+    fn running_ahead_matches_single_cycles() {
+        let (mut interrupts, mut colours, mut sounds, mut recorded) = (0, 0, 0, 0);
+        for seed in 1..=40 {
+            let mut random = Random(0x9E37_79B1_u32.wrapping_mul(seed));
+            let motor = if seed % 4 == 0 { 0x40 } else { 0 };
+            // SEI; CLD; LDX #$FF; TXS
+            let mut code = vec![0x78, 0xD8, 0xA2, 0xFF, 0x9A];
+            store(&mut code, 0xF7, 0x0302);
+            store(&mut code, 0xFF, 0x0303);
+            store(&mut code, 0xF0, 0x030E);
+            code.push(0x58);
+            let [low, high] = (0xC000 + code.len() as u16).to_le_bytes();
+            code.extend(random_code(&mut random, 0x2800, motor));
+            code.extend([0x4C, low, high]);
+            // PHA; LDA $0304; LDA $0308; LDA $0300; INC $70; BNE +2; INC $71; PLA; RTI
+            code.resize(0x3000, 0xEA);
+            code.extend([0x48, 0xAD, 0x04, 0x03, 0xAD, 0x08, 0x03, 0xAD, 0x00, 0x03]);
+            code.extend([0xE6, 0x70, 0xD0, 0x02, 0xE6, 0x71, 0x68, 0x40]);
+            code.resize(0x4000, 0xEA);
+            code[0x3FFA..].copy_from_slice(&[0x00, 0xF0, 0x00, 0xC0, 0x00, 0xF0]);
+            let make = || {
+                let mut oric = OricAtmos::new(code.clone(), OricModel::Atmos);
+                if seed % 2 == 0 {
+                    oric.insert_tape((0..=255).cycle().take(2_000).collect());
+                }
+                if seed % 10 == 1 {
+                    oric.set_serial_card(true);
+                }
+                oric
+            };
+            let (mut ran, mut stepped) = (make(), make());
+            for frame in 0..24 {
+                if random.below(3) == 0 {
+                    let (column, row) = (random.below(8), random.below(8) as u8);
+                    for oric in [&mut ran, &mut stepped] {
+                        oric.press_key(column, row);
+                    }
+                }
+                let start = stepped.cpu_cycles;
+                let count = stepped.frame_count;
+                while stepped.frame_count == count {
+                    stepped.tick_cpu_cycle();
+                }
+                let taken = stepped.cpu_cycles - start;
+                assert_eq!(ran.run_frame(), taken, "seed {seed}, frame {frame}");
+                let sound = stepped.take_audio_buffer();
+                sounds += sound.windows(2).filter(|pair| pair[0] != pair[1]).count();
+                assert!(
+                    ran.take_audio_buffer() == sound,
+                    "seed {seed}, frame {frame}: sound"
+                );
+                assert!(
+                    ran.framebuffer == stepped.framebuffer,
+                    "seed {seed}, frame {frame}: picture"
+                );
+                assert!(
+                    ran.tape_recording == stepped.tape_recording,
+                    "seed {seed}, frame {frame}: recording"
+                );
+                assert!(
+                    postcard::to_allocvec(&ran).expect("encode")
+                        == postcard::to_allocvec(&stepped).expect("encode"),
+                    "seed {seed}, frame {frame}: saved state"
+                );
+            }
+            interrupts += u32::from(stepped.ram[0x70]) + 256 * u32::from(stepped.ram[0x71]);
+            recorded += stepped.tape_recording.completed().len();
+            let dots = stepped.framebuffer.windows(2);
+            colours += dots.filter(|pair| pair[0] != pair[1]).count();
+        }
+        assert!(
+            interrupts > 500 && colours > 100_000 && sounds > 10_000 && recorded > 20,
+            "too little: {interrupts} interrupts, {colours} edges, {sounds} sound changes, \
+             {recorded} recordings"
+        );
+    }
 
     fn trap_rom() -> Vec<u8> {
         // 16 KB ROM mapped to $C000-$FFFF. JMP self at $C000 for the
