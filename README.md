@@ -51,6 +51,12 @@ The crates ship no firmware. The caller supplies the 16 KB ROM.
 The runtime recognises the ROMs in MAME's `oric1` and `orica` sets by checksum,
 so it finds them in the ROM directory as zips or loose files under any name.
 
+Text typed through the shared tools follows the keyboard table in the fitted
+ROM, because the ROMs differ. The standard BASIC 1.0 and 1.1 have `"` on
+SHIFT and `'`, and `@` on SHIFT and `2`; the UK BASIC 1.1 has them the other way
+round. The Oric has `£` and no `_`, backquote or `~`, so those three are
+refused.
+
 Cassette recording works through the guest's own `CSAVE`. Use it to record a
 BASIC program or a memory block. When the motor stops, export the recording
 with the shared script or MCP command:
@@ -105,6 +111,7 @@ are present locally. The runtime's tests check each ROM by SHA-256 before use.
 | The 16K board's repeating RAM and lower screen | Oric Products International's *Service Manual for the Oric-1 and Oric Atmos* (1984), pp. 10-11, and *The Oric Atmos Handbook* (1984), pp. 151-152, for the screen addresses |
 | The 16K Oric-1's 15102 bytes free, and the same TEXT and HIRES pictures as the 48K one | The real BASIC 1.0 ROM, locally. The Handbook, p. 157, gives the 48K figure, 47870, which is 32 KB more |
 | `CSAVE` recording, TAP export and reload | The stock ROMs saving a known memory block and a BASIC program at both speeds, then loading them back in a fresh machine. The syntax follows the *Atmos User Manual*, pp. 64-65 |
+| Typing every character that has a key | The real BASIC 1.0 and 1.1 ROMs, locally, by reading the screen back. The character codes follow *The Oric Atmos Handbook* (1984), p. 230 |
 | Tape playback | Oricutron's `tape.c` is named as the precedent for the pulse timings. It is an implementation, not a measurement |
 | AY-through-VIA wiring | The Oric-1 48K schematic and the Oric Products International service manual (1984), p. 53 and pp. 16-20, as the source cites them |
 | Expansion port lines | Mike Brown's *The Oric 1/Atmos Unofficial ULA Guide* v1.02, and *The Oric-1 Companion*, p. 111, as the source cites them |

@@ -219,9 +219,6 @@ mod cassette_recording {
     }
 
     fn type_line(session: &mut Session, line: &str) {
-        // These reference ROMs put quote on the matrix chord the UK
-        // Atmos typing table calls @.
-        let line = line.replace('"', "@");
         ScriptStep::TypeString {
             text: format!("{line}\n"),
             hold_frames: Some(4),
@@ -489,5 +486,76 @@ mod cassette_recording {
             .expect("spawn ROM replay")
             .join()
             .expect("ROM replay");
+    }
+}
+
+mod typing {
+    use super::{BASIC10, BASIC11, fixture, screen};
+    use emu198x_runtime_oric_atmos::{Model, OricRuntime};
+    use emu198x_shell::HeadlessSession;
+    use emu198x_shell::script::ScriptStep;
+
+    /// The machine's own name for what it draws: codes 95 and 96 are `£` and
+    /// `©` (*The Oric Atmos Handbook*, 1984, Appendix 4, p. 230).
+    fn drawn(text: &str) -> String {
+        text.replace('_', "£").replace('`', "©")
+    }
+
+    fn type_text(session: &mut HeadlessSession<OricRuntime>, text: &str) {
+        ScriptStep::TypeString {
+            text: text.to_owned(),
+            hold_frames: None,
+            settle_frames: None,
+        }
+        .execute(session)
+        .unwrap_or_else(|error| panic!("type {text:?}: {error}"));
+    }
+
+    fn machines() -> [(Model, Vec<u8>); 2] {
+        [
+            (Model::Oric1, fixture("basic10.rom", BASIC10)),
+            (Model::Atmos, fixture("basic11b.rom", BASIC11)),
+        ]
+    }
+
+    fn on_a_big_stack(test: fn()) {
+        std::thread::Builder::new()
+            .stack_size(16 * 1024 * 1024)
+            .spawn(test)
+            .expect("spawn")
+            .join()
+            .expect("typing test");
+    }
+
+    #[test]
+    #[ignore = "FIXTURE: needs verified BASIC 1.0 and 1.1 ROMs in EMU198X_ORIC_REFERENCE_ROM_DIR"]
+    fn every_character_with_a_key_appears_as_itself() {
+        on_a_big_stack(|| {
+            for (model, rom) in machines() {
+                let runtime = OricRuntime::new(model, rom).expect("stock ROM");
+                let mut session = HeadlessSession::new(runtime, 19_968);
+                session.run_frames(200).expect("boot ROM");
+                // Each run is a line of its own, so a wrong key shows as one.
+                for text in [
+                    " !\"#$%&'()*+,-./0123456789:;<=>?@",
+                    "ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^£{|}",
+                    "PRINT \"A@B\"",
+                ] {
+                    type_text(&mut session, text);
+                    let text_screen = drawn(&screen(session.machine()));
+                    assert!(
+                        text_screen.contains(text),
+                        "{model:?}: typed {text:?}\n{text_screen}"
+                    );
+                    type_text(&mut session, "\n");
+                    session.run_frames(20).expect("run the line");
+                }
+                let text_screen = screen(session.machine());
+                assert!(
+                    text_screen.lines().any(|line| line.trim() == "A@B"),
+                    "{model:?}: the quoted string must print\n{text_screen}"
+                );
+            }
+        });
     }
 }

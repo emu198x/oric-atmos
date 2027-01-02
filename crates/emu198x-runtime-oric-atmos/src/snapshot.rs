@@ -391,4 +391,22 @@ mod tests {
             .map(|registers| registers.command);
         assert_eq!(command, Some(0x0B));
     }
+
+    /// A save holds its own ROM, so its keys type what that ROM makes of them.
+    #[test]
+    fn a_restored_machine_types_with_its_own_roms_keys() {
+        on_a_big_stack(|| {
+            let quote = |runtime: &OricRuntime| {
+                emu198x_shell::MachineCore::keyboard_target(runtime)
+                    .and_then(|keyboard| keyboard.keys_for_char('"'))
+            };
+            let live = OricRuntime::new(Model::Atmos, crate::keyboard::uk_rom()).expect("runtime");
+            let bytes = super::encode(&live).expect("snapshot");
+            let mut restored =
+                OricRuntime::new(Model::Atmos, vec![0; 0x4000]).expect("another ROM");
+            assert_ne!(quote(&restored), quote(&live));
+            decode(&mut restored, &bytes).expect("restore");
+            assert_eq!(quote(&restored), quote(&live));
+        });
+    }
 }
