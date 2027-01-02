@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.49.2](https://github.com/emu198x/oric-atmos/compare/emu198x-runtime-oric-atmos-v0.49.1...emu198x-runtime-oric-atmos-v0.49.2) - 2027-01-02
+
+### Fixed
+
+- keep the Oric's colours in a save made part-way along a line
+- show Oric screen changes only where the beam has yet to reach
+
 ## [0.49.1](https://github.com/emu198x/oric-atmos/compare/emu198x-runtime-oric-atmos-v0.49.0...emu198x-runtime-oric-atmos-v0.49.1) - 2026-12-30
 
 ### Performance
