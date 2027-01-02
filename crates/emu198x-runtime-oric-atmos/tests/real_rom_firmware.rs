@@ -437,8 +437,6 @@ mod cassette_recording {
     #[test]
     #[ignore = "FIXTURE: needs the verified BASIC 1.0 ROM in EMU198X_ORIC_REFERENCE_ROM_DIR"]
     fn basic_draws_the_same_pictures_on_both_oric_1s() {
-        // No shifted characters: one typed at the wrong moment of this ROM's
-        // keyboard scan reads as the unshifted key.
         const TEXT: [&str; 8] = [
             "10 CLS",
             "20 PAPER 4",
@@ -492,8 +490,8 @@ mod cassette_recording {
 mod typing {
     use super::{BASIC10, BASIC11, fixture, screen};
     use emu198x_runtime_oric_atmos::{Model, OricRuntime};
-    use emu198x_shell::HeadlessSession;
     use emu198x_shell::script::ScriptStep;
+    use emu198x_shell::{HeadlessSession, MachineCore};
 
     /// The machine's own name for what it draws: codes 95 and 96 are `£` and
     /// `©` (*The Oric Atmos Handbook*, 1984, Appendix 4, p. 230).
@@ -555,6 +553,39 @@ mod typing {
                     text_screen.lines().any(|line| line.trim() == "A@B"),
                     "{model:?}: the quoted string must print\n{text_screen}"
                 );
+            }
+        });
+    }
+
+    /// A chord that lands part-way through the ROM's keyboard scan must not
+    /// lose its shift, so type at moments all through three scans.
+    #[test]
+    #[ignore = "FIXTURE: needs verified BASIC 1.0 and 1.1 ROMs in EMU198X_ORIC_REFERENCE_ROM_DIR"]
+    fn shift_counts_at_any_moment_of_the_keyboard_scan() {
+        on_a_big_stack(|| {
+            for (model, rom) in machines() {
+                let mut runtime = OricRuntime::new(model, rom).expect("stock ROM");
+                let machine = runtime.machine_mut().expect("live");
+                for _ in 0..250 {
+                    machine.run_frame();
+                }
+                let plain = screen(&runtime).matches('7').count();
+                for _ in 0..60 {
+                    let saved = runtime.snapshot().expect("save");
+                    let mut trial = OricRuntime::blank(model);
+                    trial.restore(&saved).expect("restore");
+                    let mut session = HeadlessSession::new(trial, 19_968);
+                    type_text(&mut session, "&");
+                    let text = screen(session.machine());
+                    assert!(text.contains('&'), "{model:?}: no &\n{text}");
+                    assert_eq!(text.matches('7').count(), plain, "{model:?}: a 7\n{text}");
+
+                    let machine = runtime.machine_mut().expect("live");
+                    let next = machine.cpu_cycles() + 500;
+                    while machine.cpu_cycles() < next {
+                        machine.step_instruction();
+                    }
+                }
             }
         });
     }

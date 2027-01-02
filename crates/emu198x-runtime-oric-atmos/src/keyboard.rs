@@ -110,6 +110,11 @@ fn index(col: usize, row: u8) -> usize {
     usize::from(row) * 8 + col
 }
 
+/// Whether a cell is SHIFT or CTRL: row 4 holds nothing else.
+pub(crate) fn is_modifier((_, row): (usize, u8)) -> bool {
+    row == 4
+}
+
 /// What the fitted ROM makes of the matrix.
 pub(crate) struct Keyboard {
     table: [u8; 2 * CELLS],
