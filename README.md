@@ -1,11 +1,13 @@
 # oric-atmos
 
 The Oric-1 and Oric Atmos, 6502 home computers from Tangerine and Oric
-Products International, as Rust crates you can use on their own: the machine
-and a headless runtime.
+Products International, as Rust crates you can use on their own: the shared
+wiring, a fixed board for each machine, and a headless runtime.
 
 | Crate | Registry |
 |---|---|
+| [`emu198x-common-oric`](https://github.com/emu198x/oric-atmos/tree/main/crates/emu198x-common-oric) | [crates.io](https://crates.io/crates/emu198x-common-oric) |
+| [`emu198x-machine-oric-1-16k`](https://github.com/emu198x/oric-atmos/tree/main/crates/emu198x-machine-oric-1-16k) | [crates.io](https://crates.io/crates/emu198x-machine-oric-1-16k) |
 | [`emu198x-machine-oric-atmos`](https://github.com/emu198x/oric-atmos/tree/main/crates/emu198x-machine-oric-atmos) | [crates.io](https://crates.io/crates/emu198x-machine-oric-atmos) |
 | [`emu198x-runtime-oric-atmos`](https://github.com/emu198x/oric-atmos/tree/main/crates/emu198x-runtime-oric-atmos) | [crates.io](https://crates.io/crates/emu198x-runtime-oric-atmos) |
 
@@ -17,10 +19,14 @@ use these crates.
 
 This is a whole machine, not a chip. The crates split it like this:
 
-- **`emu198x-machine-oric-atmos`** is the board: a 6502A at 1 MHz, a 6522 VIA
+- **`emu198x-common-oric`** is the wiring every board shares: a 6502A at 1 MHz, a 6522 VIA
   at `$0300-$03FF`, an AY-3-8912 reached through the VIA, the custom ULA with
   its TEXT and HIRES modes, the keyboard, cassette transport, the expansion
   port's ROMDIS and MAP lines, and an optional 6551 serial card.
+- **`emu198x-machine-oric-atmos`** is that wiring with 64 KB of RAM: the board of
+  the 48K Oric-1 and the Atmos.
+- **`emu198x-machine-oric-1-16k`** is that wiring with 16 KB of RAM: the 16K
+  Oric-1.
 - **`emu198x-runtime-oric-atmos`** wraps the board for a host. It holds the
   machine profiles, input, media loading, snapshots and cassette recording.
 
@@ -30,9 +36,15 @@ RAM as the beam reaches it, with serial attributes, so a program that changes
 the screen part-way along a line affects only the cells still to come. The
 frame length follows the ULA's 50 or 60 Hz bit.
 
-Both models have 64 KB of DRAM, 48 KB of it below the 16 KB BASIC and OS ROM at
+The 48K Oric-1 and the Atmos have 64 KB of DRAM, 48 KB of it below the 16 KB BASIC and OS ROM at
 `$C000-$FFFF`. An expansion peripheral can hide the ROM and reach the RAM under
 it. Nothing on the bare board drives those lines.
+
+The 16K Oric-1 has 16 KB of DRAM and ignores the top two address lines, so the
+same RAM answers at `$0000`, `$4000` and `$8000`. BASIC 1.0 notices at switch-on
+and reports 15102 bytes free, and the screen sits 32 KB lower in memory. A
+program written for 48K overwrites itself or the screen as it loads, or stops
+with BASIC's `OUT OF MEMORY`.
 
 The crates ship no firmware. The caller supplies the 16 KB ROM.
 
@@ -54,12 +66,7 @@ snapshots still load; version 8 starts with an empty recorder. Save a snapshot b
 a hard reset to keep the recording. Signals without supported ROM framing, and
 Atmos `STORE` arrays, stay in the snapshot when TAP export fails.
 
-The two models are the Oric-1 48K and the Atmos. Both profiles use the same
-64 KB DRAM board. Issue
-[emu198x#2543](https://github.com/emu198x/emu198x/issues/2543) says the 16 KiB
-BN0135 Oric-1 board is not modelled, and that other board and amplifier
-revisions have not been qualified. I have not checked what differs between
-them.
+The three models are the 48K Oric-1, the 16K Oric-1 and the Atmos.
 
 ## Using it
 
@@ -71,6 +78,8 @@ let mut oric = OricAtmos::new(rom, OricModel::Atmos);
 let _cycles = oric.run_frame();
 let _pixels = oric.framebuffer();
 ```
+
+The 16K Oric-1 is `emu198x_machine_oric_1_16k::Oric1::new(rom, Board)`.
 
 The [API documentation](https://docs.rs/emu198x-machine-oric-atmos) is on
 docs.rs, and so is the
@@ -93,6 +102,8 @@ are present locally. The runtime's tests check each ROM by SHA-256 before use.
 |---|---|
 | The machine starts and runs code from the ROM socket, and a frame reaches the framebuffer | Firmware written for this project. The test says it does not prove the real firmware boots |
 | Boot to the initial screen, and distinct banners for BASIC 1.0 and 1.1 | The real ROMs, locally. Nothing is compared with a hardware recording |
+| The 16K board's repeating RAM and lower screen | Oric Products International's *Service Manual for the Oric-1 and Oric Atmos* (1984), pp. 10-11, and *The Oric Atmos Handbook* (1984), pp. 151-152, for the screen addresses |
+| The 16K Oric-1's 15102 bytes free, and the same TEXT and HIRES pictures as the 48K one | The real BASIC 1.0 ROM, locally. The Handbook, p. 157, gives the 48K figure, 47870, which is 32 KB more |
 | `CSAVE` recording, TAP export and reload | The stock ROMs saving a known memory block and a BASIC program at both speeds, then loading them back in a fresh machine. The syntax follows the *Atmos User Manual*, pp. 64-65 |
 | Tape playback | Oricutron's `tape.c` is named as the precedent for the pulse timings. It is an implementation, not a measurement |
 | AY-through-VIA wiring | The Oric-1 48K schematic and the Oric Products International service manual (1984), p. 53 and pp. 16-20, as the source cites them |
@@ -122,8 +133,10 @@ These are places where I don't know that the crates are right.
 - **The expansion lines' electrical polarity.** The source says no source in
   the reference library gives ROMDIS's polarity or connector pin, so the API
   names the logical state, asserted or released, rather than a level.
+- **A real 16K Oric-1.** I haven't compared that model with one. Its behaviour
+  follows the service manual, and the real ROM agrees with it.
 - **What a floating bus reads.** Where nothing drives the bus, a read returns
-  `$FF`, the same as absent RAM. The source says no source states what an
+  `$FF`. The source says no source states what an
   Oric's floating bus reads.
 
 ## Not modelled
@@ -131,8 +144,8 @@ These are places where I don't know that the crates are right.
 - **The Microdisc controller.** There is no disk controller, no DOS ROM and no
   disk format.
   ([emu198x#343](https://github.com/emu198x/emu198x/issues/343))
-- **The 16 KiB Oric-1 board and other board revisions.** The BN0135 board is
-  not modelled.
+- **Board and amplifier revisions.** Oric changed both boards during their
+  life. I haven't worked out which changes a program or a listener could notice.
   ([emu198x#2543](https://github.com/emu198x/emu198x/issues/2543))
 
 ## Reporting a difference from real hardware

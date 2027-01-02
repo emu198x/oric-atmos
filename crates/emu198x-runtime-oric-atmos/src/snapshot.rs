@@ -6,10 +6,12 @@
 //! shape: a borrowing envelope for encode (no clone), an owning envelope for
 //! decode.
 
-use emu198x_machine_oric_atmos::{OricAtmos, SerialAttributes, TapeRecording};
+use emu198x_common_oric::{SerialAttributes, TapeRecording};
 use emu198x_shell::{MachineCore, MachineError, MachineTime};
-use serde::{Deserialize, Serialize};
+use serde::{Serialize, de::DeserializeOwned};
 
+use crate::machine::Oric;
+use crate::profiles::Model;
 use crate::runtime::OricRuntime;
 
 // Bumped to 6: the machine now carries the expansion port's ROMDIS and MAP
@@ -33,16 +35,7 @@ struct SnapshotRefV8<'a> {
     version: u16,
     time: u64,
     model_id: &'a str,
-    machine: Option<&'a OricAtmos>,
-}
-
-/// Owning envelope used during decode.
-#[derive(Deserialize)]
-struct SnapshotV8 {
-    version: u16,
-    time: u64,
-    model_id: String,
-    machine: Option<Box<OricAtmos>>,
+    machine: Option<&'a Oric>,
 }
 
 #[derive(Serialize)]
@@ -61,22 +54,23 @@ pub(crate) fn encode(runtime: &OricRuntime) -> Result<Vec<u8>, MachineError> {
             model_id: runtime.model().model_id(),
             machine,
         },
-        recording: machine.map(OricAtmos::tape_recording),
-        attributes: machine.map(OricAtmos::serial_attributes),
+        recording: machine.map(Oric::tape_recording),
+        attributes: machine.map(Oric::serial_attributes),
     };
     postcard::to_allocvec(&snapshot).map_err(|reason| MachineError::InvalidSnapshot {
         reason: format!("encode failed: {reason}"),
     })
 }
 
-pub(crate) fn decode(runtime: &mut OricRuntime, bytes: &[u8]) -> Result<(), MachineError> {
-    fn failed(reason: postcard::Error) -> MachineError {
-        MachineError::InvalidSnapshot {
-            reason: format!("decode failed: {reason}"),
-        }
-    }
+/// Read one field off the front of `bytes`.
+fn take<T: DeserializeOwned>(bytes: &[u8]) -> Result<(T, &[u8]), MachineError> {
+    postcard::take_from_bytes(bytes).map_err(|reason| MachineError::InvalidSnapshot {
+        reason: format!("decode failed: {reason}"),
+    })
+}
 
-    let (version, _) = postcard::take_from_bytes::<u16>(bytes).map_err(failed)?;
+pub(crate) fn decode(runtime: &mut OricRuntime, bytes: &[u8]) -> Result<(), MachineError> {
+    let (version, remaining) = take::<u16>(bytes)?;
     if !(LEGACY_VERSION..=SNAPSHOT_VERSION).contains(&version) {
         return Err(MachineError::InvalidSnapshot {
             reason: format!(
@@ -84,19 +78,38 @@ pub(crate) fn decode(runtime: &mut OricRuntime, bytes: &[u8]) -> Result<(), Mach
             ),
         });
     }
-    let (mut snapshot, remaining) =
-        postcard::take_from_bytes::<SnapshotV8>(bytes).map_err(failed)?;
+    let (time, remaining) = take::<u64>(remaining)?;
+    let (model_id, remaining) = take::<String>(remaining)?;
+    // The model says which board follows, so it has to match before that is read.
+    if model_id != runtime.model().model_id() {
+        return Err(MachineError::InvalidSnapshot {
+            reason: format!(
+                "snapshot model {model_id} does not match runtime model {}",
+                runtime.model().model_id()
+            ),
+        });
+    }
+    let (mut machine, remaining) = match runtime.model() {
+        Model::Oric1 | Model::Atmos => {
+            let (board, remaining) = take::<Option<_>>(remaining)?;
+            (board.map(Oric::Ram64K), remaining)
+        }
+        Model::Oric1Ram16K => {
+            let (board, remaining) = take::<Option<_>>(remaining)?;
+            (board.map(Oric::Ram16K), remaining)
+        }
+    };
     let (recording, remaining) = if version >= RECORDING_VERSION {
-        postcard::take_from_bytes::<Option<TapeRecording>>(remaining).map_err(failed)?
+        take::<Option<TapeRecording>>(remaining)?
     } else {
         (None, remaining)
     };
     let (attributes, trailing) = if version == SNAPSHOT_VERSION {
-        postcard::take_from_bytes::<Option<SerialAttributes>>(remaining).map_err(failed)?
+        take::<Option<SerialAttributes>>(remaining)?
     } else {
         (None, remaining)
     };
-    let has_machine = snapshot.machine.is_some();
+    let has_machine = machine.is_some();
     if recording.is_some() != (has_machine && version >= RECORDING_VERSION) {
         return Err(MachineError::InvalidSnapshot {
             reason: "invalid cassette recording payload".into(),
@@ -109,7 +122,7 @@ pub(crate) fn decode(runtime: &mut OricRuntime, bytes: &[u8]) -> Result<(), Mach
             reason: "invalid ULA register payload".into(),
         });
     }
-    if let Some(machine) = &mut snapshot.machine {
+    if let Some(machine) = &mut machine {
         if let Some(recording) = recording {
             machine.restore_tape_recording(recording);
         }
@@ -120,18 +133,8 @@ pub(crate) fn decode(runtime: &mut OricRuntime, bytes: &[u8]) -> Result<(), Mach
             None => machine.rescan_line(),
         }
     }
-    debug_assert_eq!(snapshot.version, version);
-    if snapshot.model_id != runtime.model().model_id() {
-        return Err(MachineError::InvalidSnapshot {
-            reason: format!(
-                "snapshot model {} does not match runtime model {}",
-                snapshot.model_id,
-                runtime.model().model_id()
-            ),
-        });
-    }
-    runtime.set_time(MachineTime::new(snapshot.time));
-    runtime.set_machine(snapshot.machine);
+    runtime.set_time(MachineTime::new(time));
+    runtime.set_machine(machine);
     Ok(())
 }
 
@@ -276,7 +279,7 @@ mod tests {
                     model_id: Model::Atmos.model_id(),
                     machine,
                 },
-                machine.map(emu198x_machine_oric_atmos::OricAtmos::tape_recording),
+                machine.map(crate::machine::Oric::tape_recording),
             ))
             .expect("version 9 envelope");
             // SHA-256 of this state saved by the released 0.49.1 runtime.
@@ -321,6 +324,40 @@ mod tests {
         });
     }
 
+    /// The 16K board saves its own 16 KB, and neither Oric-1 takes the other's
+    /// save.
+    #[test]
+    fn a_16k_save_loads_only_into_a_16k_oric_1() {
+        on_a_big_stack(|| {
+            let new = |model| OricRuntime::new(model, vec![0; 0x4000]).expect("runtime");
+            let mut live = new(Model::Oric1Ram16K);
+            let machine = live.machine_mut().expect("machine");
+            // Red paper, left in the ULA part-way along line 3.
+            machine.poke(0x3B80, 0x11);
+            while machine.cpu_cycles() < 3 * 64 + 12 {
+                machine.step_instruction();
+            }
+            machine.poke(0x3B80, 0x12);
+            let small = super::encode(&live).expect("snapshot");
+            let large = super::encode(&new(Model::Oric1)).expect("snapshot");
+            assert_eq!(large.len() / 0x4000 - small.len() / 0x4000, 3);
+
+            let mut restored = OricRuntime::blank(Model::Oric1Ram16K);
+            assert!(decode(&mut restored, &large).is_err());
+            assert!(restored.machine().is_none(), "left as it was");
+            assert!(decode(&mut OricRuntime::blank(Model::Oric1), &small).is_err());
+            decode(&mut restored, &small).expect("restore");
+            for runtime in [&mut live, &mut restored] {
+                runtime.machine_mut().expect("machine").run_frame();
+                assert_eq!(line_three(runtime), [0xFFFF_0000; 240]);
+            }
+            assert_eq!(
+                super::encode(&restored).expect("restored"),
+                super::encode(&live).expect("live")
+            );
+        });
+    }
+
     /// The serial card and its registers come back with the machine, and the
     /// runtime's fitting follows the restored machine.
     ///
@@ -350,7 +387,7 @@ mod tests {
         assert!(restored.serial_card());
         let command = restored
             .machine()
-            .and_then(emu198x_machine_oric_atmos::OricAtmos::acia_registers)
+            .and_then(crate::machine::Oric::acia_registers)
             .map(|registers| registers.command);
         assert_eq!(command, Some(0x0B));
     }

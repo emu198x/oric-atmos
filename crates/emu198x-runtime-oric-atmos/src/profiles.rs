@@ -6,21 +6,25 @@ use emu198x_shell::{
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Model {
     /// Oric-1 48K (1983) — 64 KiB physical DRAM, 48 KiB below ROM.
     Oric1,
+    /// Oric-1 16K (1983) — a board of its own, with 16 KiB of DRAM.
+    Oric1Ram16K,
     /// Oric Atmos (1984) — the same DRAM capacity, with the later ROM/keyboard.
     Atmos,
 }
 
 impl Model {
-    pub const ALL: [Self; 2] = [Self::Oric1, Self::Atmos];
-    pub const VARIANT_IDS: [&'static str; 2] = ["oric-1", "atmos"];
+    pub const ALL: [Self; 3] = [Self::Oric1, Self::Oric1Ram16K, Self::Atmos];
+    pub const VARIANT_IDS: [&'static str; 3] = ["oric-1", "oric-1-16k", "atmos"];
 
     #[must_use]
     pub const fn variant_id(self) -> &'static str {
         match self {
             Self::Oric1 => "oric-1",
+            Self::Oric1Ram16K => "oric-1-16k",
             Self::Atmos => "atmos",
         }
     }
@@ -29,6 +33,7 @@ impl Model {
     pub fn from_variant_id(id: &str) -> Option<Self> {
         match id {
             "oric-1" | "oric1" => Some(Self::Oric1),
+            "oric-1-16k" | "oric1-16k" => Some(Self::Oric1Ram16K),
             "atmos" | "oric-atmos" => Some(Self::Atmos),
             _ => None,
         }
@@ -37,7 +42,7 @@ impl Model {
     #[must_use]
     pub fn firmware_sources(self) -> Vec<emu198x_shell::FirmwareSource> {
         let (candidates, env_var): (&'static [&'static str], &'static str) = match self {
-            Self::Oric1 => (
+            Self::Oric1 | Self::Oric1Ram16K => (
                 &["oric-1.rom", "oric1.rom", "basic10.rom"],
                 "EMU198X_ORIC1_ROM",
             ),
@@ -56,7 +61,7 @@ impl Model {
     #[must_use]
     pub const fn firmware_id(self) -> &'static str {
         match self {
-            Self::Oric1 => ORIC1_FIRMWARE_ID,
+            Self::Oric1 | Self::Oric1Ram16K => ORIC1_FIRMWARE_ID,
             Self::Atmos => BIOS_FIRMWARE_ID,
         }
     }
@@ -71,6 +76,7 @@ impl Model {
     pub const fn model_id(self) -> &'static str {
         match self {
             Self::Oric1 => "oric-1",
+            Self::Oric1Ram16K => "oric-1-16k",
             Self::Atmos => "oric-atmos",
         }
     }
@@ -84,6 +90,7 @@ impl Model {
     pub const fn display_name(self) -> &'static str {
         match self {
             Self::Oric1 => "Oric-1",
+            Self::Oric1Ram16K => "Oric-1 (16K)",
             Self::Atmos => "Oric Atmos",
         }
     }
@@ -107,22 +114,30 @@ pub fn profiles() -> Vec<MachineProfile> {
 #[must_use]
 pub fn profile_for(model: Model) -> MachineProfile {
     MachineProfile {
-        machine_id: MachineId::from("oric"),
+        // One per board: the 48K Oric-1 and the Atmos share theirs.
+        machine_id: match model {
+            Model::Oric1 | Model::Atmos => MachineId::from("oric"),
+            Model::Oric1Ram16K => MachineId::from("oric-1-16k"),
+        },
         profile_id: ProfileId::from(model.profile_id()),
         display_name: model.display_name().into(),
         family: Family::Other,
         region: model.region(),
         release_year: match model {
-            Model::Oric1 => 1983,
+            Model::Oric1 | Model::Oric1Ram16K => 1983,
             Model::Atmos => 1984,
         },
         // Oric service manual (1984), pp. 10–11: both 48K models fit
-        // 64 KiB of DRAM; the stock ROM overlays its upper 16 KiB.
-        summary: "Oric — 6502A + 16 KiB BASIC/OS ROM, 64 KiB physical DRAM with 48 KiB below ROM, VIA + AY-via-VIA, TEXT + HIRES ULA.".into(),
+        // 64 KiB of DRAM; the stock ROM overlays its upper 16 KiB. The 16K
+        // model ignores A14 and A15.
+        summary: match model {
+            Model::Oric1 | Model::Atmos => "Oric — 6502A + 16 KiB BASIC/OS ROM, 64 KiB physical DRAM with 48 KiB below ROM, VIA + AY-via-VIA, TEXT + HIRES ULA.",
+            Model::Oric1Ram16K => "Oric — 6502A + 16 KiB BASIC/OS ROM, 16 KiB physical DRAM repeated below ROM, VIA + AY-via-VIA, TEXT + HIRES ULA.",
+        }.into(),
         clock: ClockDesc::new("m6502-cycle", ClockRate::from_hz(1_000_000)),
         firmware: vec![FirmwareRequirement::new(
             model.firmware_id(),
-            match model { Model::Oric1 => "Oric-1 BASIC 1.0 + OS ROM (16 KB)", Model::Atmos => "Atmos BASIC 1.1 + OS ROM (16 KB)" },
+            match model { Model::Oric1 | Model::Oric1Ram16K => "Oric-1 BASIC 1.0 + OS ROM (16 KB)", Model::Atmos => "Atmos BASIC 1.1 + OS ROM (16 KB)" },
             false,
         )],
         media_slots: vec![MediaSlot::new(
@@ -148,9 +163,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn two_profiles() {
+    fn three_profiles() {
         let p = profiles();
-        assert_eq!(p.len(), 2);
+        assert_eq!(p.len(), 3);
         assert!(p.iter().all(|p| p.firmware.len() == 1));
         assert!(p.iter().all(|p| p.media_slots.len() == 1));
         assert!(p.iter().all(|p| p.media_slots[0].id == "tape-1"));

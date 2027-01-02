@@ -20,15 +20,16 @@
 //!
 //! Joystick input arrives as [`InputEvent::Button`] on a numbered port and
 //! drives the IJK interface — the de-facto Oric joystick — through
-//! [`OricAtmos::set_joystick`]. Port 1 is the left stick, port 2 the right.
+//! [`Oric::set_joystick`]. Port 1 is the left stick, port 2 the right.
 //! One [`ControllerCache`] mirror per port re-applies the whole state on each
 //! event.
 
-use emu198x_machine_oric_atmos::OricAtmos;
 use emu198x_shell::InputEvent;
 
+use crate::machine::Oric;
+
 /// Host-side mirror of one IJK stick: four directions plus the fire button,
-/// re-applied via [`OricAtmos::set_joystick`] on every event.
+/// re-applied via [`Oric::set_joystick`] on every event.
 #[derive(Clone, Copy, Debug, Default)]
 struct JoystickCache {
     up: bool,
@@ -63,8 +64,8 @@ pub(crate) struct ControllerCache {
 impl ControllerCache {
     /// Apply a `Button` event for `port` (1 or 2): record the control and push
     /// the whole port state to the machine. Out-of-range ports clamp to the
-    /// valid pair, matching [`OricAtmos::set_joystick`].
-    fn apply_button(&mut self, machine: &mut OricAtmos, port: u8, name: &str, pressed: bool) {
+    /// valid pair, matching [`Oric::set_joystick`].
+    fn apply_button(&mut self, machine: &mut Oric, port: u8, name: &str, pressed: bool) {
         let port = port.clamp(1, 2);
         let cache = &mut self.ports[usize::from(port - 1)];
         if cache.set_control(name, pressed) {
@@ -81,7 +82,7 @@ impl ControllerCache {
 }
 
 pub(crate) fn apply_input_event(
-    machine: &mut OricAtmos,
+    machine: &mut Oric,
     cache: &mut ControllerCache,
     event: &InputEvent,
 ) {
@@ -236,8 +237,7 @@ mod tests {
 
     #[test]
     fn button_events_drive_the_ijk_sticks() {
-        use emu198x_machine_oric_atmos::OricModel;
-        let mut m = OricAtmos::new(vec![0u8; 0x4000], OricModel::Atmos);
+        let mut m = Oric::new(vec![0u8; 0x4000], crate::profiles::Model::Atmos);
         let mut cache = ControllerCache::default();
 
         // Left stick (port 1) up + fire: bit 4 (up) and bit 2 (fire) low.

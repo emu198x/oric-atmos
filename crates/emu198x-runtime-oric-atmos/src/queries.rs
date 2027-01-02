@@ -1,9 +1,9 @@
 //! Family-owned query surface for the Oric runtime.
 
-use emu198x_machine_oric_atmos::OricAtmos;
 use emu198x_shell::{QueryError, QueryResult, SessionQueryProvider};
 use serde_json::json;
 
+use crate::machine::Oric;
 use crate::runtime::OricRuntime;
 
 pub(crate) const ORIC_QUERY_PATHS: &[&str] = &[
@@ -36,20 +36,20 @@ impl SessionQueryProvider<OricRuntime> for OricSessionQueryProvider {
     }
 
     fn query(&self, machine: &OricRuntime, path: &str) -> Result<Option<QueryResult>, QueryError> {
-        let acia = machine.machine().and_then(OricAtmos::acia_registers);
+        let acia = machine.machine().and_then(Oric::acia_registers);
         let value = match path {
-            "acia.baud" => json!(machine.machine().and_then(OricAtmos::acia_baud_rate)),
+            "acia.baud" => json!(machine.machine().and_then(Oric::acia_baud_rate)),
             "acia.command" => json!(acia.map(|acia| acia.command)),
             "acia.control" => json!(acia.map(|acia| acia.control)),
             "acia.irq" => json!(acia.map(|acia| acia.irq)),
             "acia.status" => json!(acia.map(|acia| acia.status)),
             "serial.present" => json!(machine.serial_card()),
             "serial.input_pending" => {
-                json!(machine.machine().map_or(0, OricAtmos::serial_input_pending))
+                json!(machine.machine().map_or(0, Oric::serial_input_pending))
             }
             "bios.loaded" => json!(machine.machine().is_some()),
             "machine.frame_count" => {
-                json!(machine.machine().map_or(0, OricAtmos::frame_count))
+                json!(machine.machine().map_or(0, Oric::frame_count))
             }
             "cpu.pc" => json!(loaded(machine, path)?.cpu().regs.pc),
             "cpu.cycles" => json!(loaded(machine, path)?.cpu_cycles()),
@@ -62,7 +62,7 @@ impl SessionQueryProvider<OricRuntime> for OricSessionQueryProvider {
     }
 }
 
-fn loaded<'a>(runtime: &'a OricRuntime, path: &str) -> Result<&'a OricAtmos, QueryError> {
+fn loaded<'a>(runtime: &'a OricRuntime, path: &str) -> Result<&'a Oric, QueryError> {
     runtime
         .machine()
         .ok_or_else(|| QueryError::UnavailablePath {
