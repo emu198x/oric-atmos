@@ -2,13 +2,13 @@
 
 use emu198x_common_oric::{FB_HEIGHT, FB_WIDTH};
 use emu198x_shell::{
-    AudioPacket, CapabilitySet, ControlCommand, FirmwareSet, FramePacket, HostIo, MachineCore,
-    MachineError, MachineProfile, MachineTime, MediaKind, MediaSet, PixelFormat, ResetKind,
-    RunResult, StopReason,
+    AudioPacket, CapabilitySet, ControlCommand, FirmwareSet, FramePacket, HostIo, InputEvent,
+    MachineCore, MachineError, MachineProfile, MachineTime, MediaKind, MediaSet, PixelFormat,
+    ResetKind, RunResult, StopReason,
 };
 
 use crate::input::apply_input_event;
-use crate::keyboard::Keyboard;
+use crate::keyboard::{Keyboard, is_modifier};
 use crate::machine::Oric;
 use crate::profiles::{Model, profile_for};
 use crate::snapshot;
@@ -19,6 +19,13 @@ const PIXEL_CLOCK_HZ: f64 = 6_000_000.0;
 
 const BIOS_SIZE: usize = 16 * 1024;
 const AUDIO_SAMPLE_RATE: u32 = 48_000;
+
+/// How long SHIFT or CTRL goes down before a key pressed with it.
+///
+/// The ROM reads the modifiers and the keys at different moments of one
+/// keyboard scan. A chord that lands between them types the plain key: typing
+/// `&` gave `7` at up to one moment in ten, over a stretch of 3,000 cycles.
+const MODIFIER_LEAD_CYCLES: u64 = 4_000;
 
 pub struct OricRuntime {
     profile: MachineProfile,
@@ -256,10 +263,29 @@ impl OricRuntime {
         if self.machine.is_none() {
             return Ok(RunResult::new(self.time, StopReason::WaitingForInput));
         }
+        let mut modifier_just_pressed = false;
         for event in host.input_events {
-            if let Some(machine) = self.machine.as_mut() {
-                apply_input_event(machine, &self.keyboard, &mut self.controller_cache, event);
+            let Some(machine) = self.machine.as_mut() else {
+                break;
+            };
+            if let InputEvent::Key {
+                name,
+                pressed: true,
+            } = event
+                && let Some(cell) = self.keyboard.cell(name)
+            {
+                if is_modifier(cell) {
+                    modifier_just_pressed = true;
+                } else if std::mem::take(&mut modifier_just_pressed) {
+                    let start = machine.cpu_cycles();
+                    while machine.cpu_cycles() - start < MODIFIER_LEAD_CYCLES {
+                        machine.step_instruction();
+                    }
+                    let ticks = machine.cpu_cycles() - start;
+                    self.time = self.time.saturating_add(ticks);
+                }
             }
+            apply_input_event(machine, &self.keyboard, &mut self.controller_cache, event);
         }
         while self.time < target {
             let ticks = self
