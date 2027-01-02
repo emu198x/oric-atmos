@@ -6,7 +6,7 @@
 //! shape: a borrowing envelope for encode (no clone), an owning envelope for
 //! decode.
 
-use emu198x_machine_oric_atmos::{OricAtmos, TapeRecording};
+use emu198x_machine_oric_atmos::{OricAtmos, SerialAttributes, TapeRecording};
 use emu198x_shell::{MachineCore, MachineError, MachineTime};
 use serde::{Deserialize, Serialize};
 
@@ -19,8 +19,13 @@ use crate::runtime::OricRuntime;
 // Version 8 adds the optional 6551 serial card and its crystal remainder
 // (#1303).
 // Version 9 appends the cassette recorder to the version-8 machine payload.
-const SNAPSHOT_VERSION: u16 = 9;
+// Version 10 appends the ULA registers part-way along a line: the ULA now
+// fetches each character cell as the beam reaches it (emu198x#2543).
+const SNAPSHOT_VERSION: u16 = 10;
+/// The oldest version that still loads, with no recorder and no ULA registers.
 const LEGACY_VERSION: u16 = 8;
+/// The last version without the ULA registers.
+const RECORDING_VERSION: u16 = 9;
 
 /// Borrowing envelope used during encode — avoids cloning the live machine.
 #[derive(Serialize)]
@@ -41,14 +46,15 @@ struct SnapshotV8 {
 }
 
 #[derive(Serialize)]
-struct SnapshotRefV9<'a> {
+struct SnapshotRefV10<'a> {
     core: SnapshotRefV8<'a>,
     recording: Option<&'a TapeRecording>,
+    attributes: Option<SerialAttributes>,
 }
 
 pub(crate) fn encode(runtime: &OricRuntime) -> Result<Vec<u8>, MachineError> {
     let machine = runtime.machine();
-    let snapshot = SnapshotRefV9 {
+    let snapshot = SnapshotRefV10 {
         core: SnapshotRefV8 {
             version: SNAPSHOT_VERSION,
             time: runtime.time().get(),
@@ -56,6 +62,7 @@ pub(crate) fn encode(runtime: &OricRuntime) -> Result<Vec<u8>, MachineError> {
             machine,
         },
         recording: machine.map(OricAtmos::tape_recording),
+        attributes: machine.map(OricAtmos::serial_attributes),
     };
     postcard::to_allocvec(&snapshot).map_err(|reason| MachineError::InvalidSnapshot {
         reason: format!("encode failed: {reason}"),
@@ -70,25 +77,47 @@ pub(crate) fn decode(runtime: &mut OricRuntime, bytes: &[u8]) -> Result<(), Mach
     }
 
     let (version, _) = postcard::take_from_bytes::<u16>(bytes).map_err(failed)?;
-    if !matches!(version, LEGACY_VERSION | SNAPSHOT_VERSION) {
+    if !(LEGACY_VERSION..=SNAPSHOT_VERSION).contains(&version) {
         return Err(MachineError::InvalidSnapshot {
             reason: format!(
-                "unsupported snapshot version {version}; expected {LEGACY_VERSION} or {SNAPSHOT_VERSION}"
+                "unsupported snapshot version {version}; expected {LEGACY_VERSION} to {SNAPSHOT_VERSION}"
             ),
         });
     }
     let (mut snapshot, remaining) =
         postcard::take_from_bytes::<SnapshotV8>(bytes).map_err(failed)?;
-    if version == SNAPSHOT_VERSION {
-        let (recording, trailing) =
-            postcard::take_from_bytes::<Option<TapeRecording>>(remaining).map_err(failed)?;
-        if !trailing.is_empty() || recording.is_some() != snapshot.machine.is_some() {
-            return Err(MachineError::InvalidSnapshot {
-                reason: "invalid cassette recording payload".into(),
-            });
-        }
-        if let (Some(machine), Some(recording)) = (&mut snapshot.machine, recording) {
+    let (recording, remaining) = if version >= RECORDING_VERSION {
+        postcard::take_from_bytes::<Option<TapeRecording>>(remaining).map_err(failed)?
+    } else {
+        (None, remaining)
+    };
+    let (attributes, trailing) = if version == SNAPSHOT_VERSION {
+        postcard::take_from_bytes::<Option<SerialAttributes>>(remaining).map_err(failed)?
+    } else {
+        (None, remaining)
+    };
+    let has_machine = snapshot.machine.is_some();
+    if recording.is_some() != (has_machine && version >= RECORDING_VERSION) {
+        return Err(MachineError::InvalidSnapshot {
+            reason: "invalid cassette recording payload".into(),
+        });
+    }
+    let has_attributes = has_machine && version == SNAPSHOT_VERSION;
+    if attributes.is_some() != has_attributes || (version > LEGACY_VERSION && !trailing.is_empty())
+    {
+        return Err(MachineError::InvalidSnapshot {
+            reason: "invalid ULA register payload".into(),
+        });
+    }
+    if let Some(machine) = &mut snapshot.machine {
+        if let Some(recording) = recording {
             machine.restore_tape_recording(recording);
+        }
+        match attributes {
+            Some(attributes) => machine.restore_serial_attributes(attributes),
+            // Older versions painted a line when it ended, so one saved
+            // part-way along has nothing of that line yet.
+            None => machine.rescan_line(),
         }
     }
     debug_assert_eq!(snapshot.version, version);
@@ -146,7 +175,7 @@ mod tests {
         let bytes = postcard::to_allocvec(&(super::LEGACY_VERSION - 1)).expect("version");
         let err = decode(&mut runtime, &bytes).expect_err("old schema must reject");
         assert!(matches!(err, MachineError::InvalidSnapshot { reason }
-            if reason == format!("unsupported snapshot version {}; expected {} or {}",
+            if reason == format!("unsupported snapshot version {}; expected {} to {}",
                 super::LEGACY_VERSION - 1, super::LEGACY_VERSION, super::SNAPSHOT_VERSION)));
         assert_eq!(super::encode(&runtime).expect("unchanged snapshot"), before);
     }
@@ -190,9 +219,9 @@ mod tests {
     }
 
     #[test]
-    fn version_nine_rejects_missing_and_trailing_recording_data() {
+    fn current_version_rejects_missing_and_trailing_data() {
         let mut runtime = OricRuntime::blank(Model::Atmos);
-        let original = super::encode(&runtime).expect("empty version 9 envelope");
+        let original = super::encode(&runtime).expect("empty envelope");
         let mut damaged = original.clone();
         damaged.push(0);
         assert!(decode(&mut runtime, &damaged).is_err());
@@ -201,6 +230,95 @@ mod tests {
             super::encode(&runtime).expect("unchanged snapshot"),
             original
         );
+    }
+
+    /// The state the two part-way tests start from: a blank screen, stopped
+    /// inside the display part of line 3.
+    fn part_way_along_line_three() -> OricRuntime {
+        let mut runtime = OricRuntime::new(Model::Atmos, vec![0; 0x4000]).expect("runtime");
+        let machine = runtime.machine_mut().expect("machine");
+        while machine.cpu_cycles() < 3 * 64 + 12 {
+            machine.step_instruction();
+        }
+        assert!(machine.cpu_cycles() < 3 * 64 + 20);
+        runtime
+    }
+
+    fn line_three(runtime: &OricRuntime) -> [u32; 240] {
+        let machine = runtime.machine().expect("machine");
+        machine.framebuffer()[3 * 240..4 * 240]
+            .try_into()
+            .expect("a line")
+    }
+
+    fn on_a_big_stack(test: fn()) {
+        std::thread::Builder::new()
+            .stack_size(16 * 1024 * 1024)
+            .spawn(test)
+            .expect("spawn")
+            .join()
+            .expect("restore test");
+    }
+
+    /// Version 9 painted line 3 only when it ended, from RAM as it stood then.
+    /// A save made part-way along it has to go on to show that line whole.
+    #[test]
+    fn version_nine_saved_part_way_along_a_line_still_paints_it() {
+        on_a_big_stack(|| {
+            let mut baseline = part_way_along_line_three();
+            // Red paper in the first cell, which the beam has passed.
+            baseline.machine_mut().expect("machine").poke(0xBB80, 0x11);
+            let machine = baseline.machine();
+            let bytes = postcard::to_allocvec(&(
+                SnapshotRefV8 {
+                    version: super::RECORDING_VERSION,
+                    time: 0,
+                    model_id: Model::Atmos.model_id(),
+                    machine,
+                },
+                machine.map(emu198x_machine_oric_atmos::OricAtmos::tape_recording),
+            ))
+            .expect("version 9 envelope");
+            // SHA-256 of this state saved by the released 0.49.1 runtime.
+            let digest: String = Sha256::digest(&bytes)
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect();
+            assert_eq!(
+                digest,
+                "fb71cf1c99d5053f2e9247c1cffd96da7bb6e702216d7d8030f379e93e04bc8d"
+            );
+            let mut restored = OricRuntime::blank(Model::Atmos);
+            decode(&mut restored, &bytes).expect("version 9 restore");
+            restored.machine_mut().expect("machine").run_frame();
+            assert_eq!(line_three(&restored), [0xFFFF_0000; 240]);
+        });
+    }
+
+    /// The paper colour a passed cell set lives only in the ULA once the
+    /// program has overwritten that cell, so a save has to carry it.
+    #[test]
+    fn a_save_part_way_along_a_line_keeps_the_ula_registers() {
+        on_a_big_stack(|| {
+            let mut runtime = OricRuntime::new(Model::Atmos, vec![0; 0x4000]).expect("runtime");
+            let machine = runtime.machine_mut().expect("machine");
+            machine.poke(0xBB80, 0x11);
+            while machine.cpu_cycles() < 3 * 64 + 12 {
+                machine.step_instruction();
+            }
+            machine.poke(0xBB80, 0x12);
+            let bytes = super::encode(&runtime).expect("snapshot");
+            let mut restored = OricRuntime::blank(Model::Atmos);
+            decode(&mut restored, &bytes).expect("restore");
+            for runtime in [&mut runtime, &mut restored] {
+                runtime.machine_mut().expect("machine").run_frame();
+                assert_eq!(line_three(runtime), [0xFFFF_0000; 240]);
+            }
+            assert_eq!(
+                super::encode(&restored).expect("restored"),
+                super::encode(&runtime).expect("continuous")
+            );
+        });
     }
 
     /// The serial card and its registers come back with the machine, and the
