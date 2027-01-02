@@ -212,6 +212,9 @@ const ORIC_PALETTE: [u32; 8] = [
     0xFFFF_FFFF, // 7: White
 ];
 
+/// The colour bits of an ARGB pixel: inverse video complements all three guns.
+const RGB_MASK: u32 = 0x00FF_FFFF;
+
 /// The ULA's ink, style and paper registers, which every raster line starts
 /// afresh. Part-way along a line they hold what the cells so far have set.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -794,11 +797,14 @@ impl OricAtmos {
             0xBB80 + (fb_y / 8) * 40 + col
         };
         let byte = self.ram[addr];
-        let inverse = byte & 0x80 != 0;
+        // Bit 7 complements the RGB output for this one cell, attribute cells
+        // included; it does not swap ink with paper, and the registers keep
+        // their own colours (Brown's guide v2.00, pp. 26 and 65).
+        let invert = if byte & 0x80 != 0 { RGB_MASK } else { 0 };
         let effective = byte & 0x7F;
         if effective < 32 {
             self.apply_serial_attribute(effective);
-            self.fill_scanline_cell(fb_y, col, self.attributes.paper);
+            self.fill_scanline_cell(fb_y, col, self.attributes.paper ^ invert);
             return;
         }
         let attrs = self.attributes;
@@ -816,11 +822,7 @@ impl OricAtmos {
             };
             self.ram[charset_base + effective as usize * 8 + font_row]
         } & self.flash_mask(attrs.flash);
-        let (fg, bg) = if inverse {
-            (attrs.paper, attrs.ink)
-        } else {
-            (attrs.ink, attrs.paper)
-        };
+        let (fg, bg) = (attrs.ink ^ invert, attrs.paper ^ invert);
         let start = fb_y * FB_WIDTH as usize + col * 6;
         for (bit, pixel) in self.framebuffer[start..start + 6].iter_mut().enumerate() {
             *pixel = if pattern & (0x20 >> bit) != 0 { fg } else { bg };
@@ -1455,6 +1457,30 @@ mod tests {
         sys.scan_line(9);
         assert_eq!(sys.framebuffer[8 * FB_WIDTH as usize + 6], ORIC_PALETTE[7]);
         assert_eq!(sys.framebuffer[9 * FB_WIDTH as usize + 6], ORIC_PALETTE[7]);
+    }
+
+    /// Bit 7 complements both colours of its own cell. Red on black becomes
+    /// cyan on white, and code 145, "inverse and red paper", shows cyan for its
+    /// own cell and red paper after it. Both are the worked examples of Brown's
+    /// guide v2.00, p. 26.
+    #[test]
+    fn inverse_video_complements_ink_and_paper_for_one_cell() {
+        let glyph = 32u8;
+        let mut sys = OricAtmos::new(trap_rom(), OricModel::Atmos);
+        sys.ram[0xB400 + usize::from(glyph) * 8] = 0x20; // leftmost dot only
+        for (cell, byte) in [0x01, glyph | 0x80, glyph, 145, glyph]
+            .into_iter()
+            .enumerate()
+        {
+            sys.ram[0xBB80 + cell] = byte;
+        }
+        sys.scan_line(0);
+        let [black, red, white, cyan] = [0, 1, 7, 6].map(|code| ORIC_PALETTE[code]);
+        let pair = |cell: usize| (sys.framebuffer[cell * 6], sys.framebuffer[cell * 6 + 1]);
+        assert_eq!(pair(1), (cyan, white), "inverse glyph");
+        assert_eq!(pair(2), (red, black), "the registers are unchanged");
+        assert_eq!(pair(3), (cyan, cyan), "inverse attribute cell");
+        assert_eq!(pair(4).1, red, "its paper, from the next cell");
     }
 
     #[test]
