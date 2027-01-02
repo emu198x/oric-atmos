@@ -1,6 +1,6 @@
 //! Convert a completed Oric ROM recording to the ordinary TAP representation.
 
-use emu198x_machine_oric_atmos::{TapeRecording, TapeRun};
+use emu198x_common_oric::{TapeRecording, TapeRun};
 use format198x_tangerine_oric_tap::{decode, encode};
 
 const SHORT: u64 = 210;

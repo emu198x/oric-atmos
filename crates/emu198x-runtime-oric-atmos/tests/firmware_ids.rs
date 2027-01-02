@@ -5,6 +5,7 @@ use emu198x_shell::{FirmwareImage, FirmwareSet, MachineCore, MachineError};
 fn each_profile_requires_its_own_firmware_and_names_size_errors() {
     for (model, id, other) in [
         (Model::Oric1, ORIC1_FIRMWARE_ID, BIOS_FIRMWARE_ID),
+        (Model::Oric1Ram16K, ORIC1_FIRMWARE_ID, BIOS_FIRMWARE_ID),
         (Model::Atmos, BIOS_FIRMWARE_ID, ORIC1_FIRMWARE_ID),
     ] {
         let empty = OricRuntime::from_firmware(model, &FirmwareSet::new())

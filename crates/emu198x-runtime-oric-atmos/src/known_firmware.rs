@@ -80,7 +80,7 @@ const ATMOS: &[KnownFirmware] = &[
 
 pub(crate) const fn known_firmware(model: Model) -> &'static [KnownFirmware] {
     match model {
-        Model::Oric1 => ORIC_1,
+        Model::Oric1 | Model::Oric1Ram16K => ORIC_1,
         Model::Atmos => ATMOS,
     }
 }

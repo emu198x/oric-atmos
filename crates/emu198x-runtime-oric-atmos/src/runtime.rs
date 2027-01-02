@@ -1,6 +1,6 @@
-//! Runtime wrapper for the Oric-1 / Atmos.
+//! Runtime wrapper for the Oric-1s and the Atmos.
 
-use emu198x_machine_oric_atmos::{FB_HEIGHT, FB_WIDTH, OricAtmos, OricModel};
+use emu198x_common_oric::{FB_HEIGHT, FB_WIDTH};
 use emu198x_shell::{
     AudioPacket, CapabilitySet, ControlCommand, FirmwareSet, FramePacket, HostIo, MachineCore,
     MachineError, MachineProfile, MachineTime, MediaKind, MediaSet, PixelFormat, ResetKind,
@@ -8,6 +8,7 @@ use emu198x_shell::{
 };
 
 use crate::input::apply_input_event;
+use crate::machine::Oric;
 use crate::profiles::{Model, profile_for};
 use crate::snapshot;
 use emu198x_shell::display::Display;
@@ -62,7 +63,7 @@ static KEYBOARD: emu198x_shell::StandardKeyboard = emu198x_shell::StandardKeyboa
 pub struct OricRuntime {
     profile: MachineProfile,
     model: Model,
-    machine: Option<Box<OricAtmos>>,
+    machine: Option<Oric>,
     bios_bytes: Option<Vec<u8>>,
     time: MachineTime,
     rgba_framebuffer: Vec<u8>,
@@ -134,12 +135,12 @@ impl OricRuntime {
     }
 
     #[must_use]
-    pub fn machine(&self) -> Option<&OricAtmos> {
-        self.machine.as_deref()
+    pub fn machine(&self) -> Option<&Oric> {
+        self.machine.as_ref()
     }
 
-    pub fn machine_mut(&mut self) -> Option<&mut OricAtmos> {
-        self.machine.as_deref_mut()
+    pub fn machine_mut(&mut self) -> Option<&mut Oric> {
+        self.machine.as_mut()
     }
 
     #[must_use]
@@ -174,8 +175,8 @@ impl OricRuntime {
     /// Drain the bytes the Oric has sent through the serial card.
     pub fn drain_serial_output(&mut self) -> Vec<u8> {
         self.machine
-            .as_deref_mut()
-            .map(OricAtmos::drain_serial_output)
+            .as_mut()
+            .map(Oric::drain_serial_output)
             .unwrap_or_default()
     }
 
@@ -198,7 +199,7 @@ impl OricRuntime {
     /// The Oric framebuffer is a fixed `FB_WIDTH × FB_HEIGHT`, allocated once
     /// in `blank`; `rebuild_machine` never resizes it, so neither does this —
     /// it only refills the RGBA buffer from the restored machine's pixels.
-    pub(crate) fn set_machine(&mut self, machine: Option<Box<OricAtmos>>) {
+    pub(crate) fn set_machine(&mut self, machine: Option<Oric>) {
         if let Some(machine) = &machine {
             self.serial_card = machine.has_serial_port();
         }
@@ -211,16 +212,12 @@ impl OricRuntime {
             self.machine = None;
             return;
         };
-        let oric_model = match self.model {
-            Model::Oric1 => OricModel::Oric1,
-            Model::Atmos => OricModel::Atmos,
-        };
-        let mut machine = OricAtmos::new(bios, oric_model);
+        let mut machine = Oric::new(bios, self.model);
         if let Some(bytes) = &self.tape_bytes {
             machine.insert_tape(bytes.clone());
         }
         machine.set_serial_card(self.serial_card);
-        self.machine = Some(Box::new(machine));
+        self.machine = Some(machine);
         self.update_rgba_framebuffer();
     }
 

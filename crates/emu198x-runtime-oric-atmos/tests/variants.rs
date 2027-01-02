@@ -1,5 +1,5 @@
 //! Switching installs the selected machine and clears its loaded cassette.
-use emu198x_runtime_oric_atmos::{BIOS_FIRMWARE_ID, Model, OricModel, OricRuntime};
+use emu198x_runtime_oric_atmos::{BIOS_FIRMWARE_ID, Model, Oric, OricModel, OricRuntime};
 use emu198x_shell::{
     FamilyRuntime, FirmwareImage, FirmwareSet, HeadlessSession, MachineCore, MediaImage, MediaKind,
     MediaSet, ResetKind,
@@ -30,12 +30,25 @@ fn catalogue_switches_real_models_and_preserves_media_on_failure() {
             model.profile_id()
         );
         assert_eq!(
-            session.machine().machine().expect("machine").model(),
-            if model == Model::Atmos {
-                OricModel::Atmos
-            } else {
-                OricModel::Oric1
-            }
+            session.machine().profile().machine_id.as_str(),
+            match model {
+                Model::Oric1 | Model::Atmos => "oric",
+                _ => "oric-1-16k",
+            },
+            "one id per board"
+        );
+        let board = match session.machine().machine().expect("machine") {
+            Oric::Ram64K(board) => Some(board.model()),
+            _ => None,
+        };
+        assert_eq!(
+            board,
+            match model {
+                Model::Atmos => Some(OricModel::Atmos),
+                Model::Oric1 => Some(OricModel::Oric1),
+                _ => None,
+            },
+            "the 16K Oric-1 has a board of its own"
         );
         assert!(!session.machine().machine().expect("machine").tape_loaded());
         session.load_media(&media).expect("tape");

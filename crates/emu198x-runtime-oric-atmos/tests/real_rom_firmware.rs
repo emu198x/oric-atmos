@@ -102,12 +102,23 @@ fn str_result_matches(text: &str, expected: &str) -> bool {
 #[test]
 #[ignore = "FIXTURE: needs verified original BASIC 1.0 and 1.1 ROMs; set EMU198X_ORIC_REFERENCE_ROM_DIR"]
 fn original_rom_profiles_boot_and_preserve_their_distinct_str_behaviour() {
-    for (model, name, hash, banner, result) in [
+    for (model, name, hash, banner, free, result) in [
         (
             Model::Oric1,
             "basic10.rom",
             BASIC10,
             "ORIC EXTENDED BASIC V1.0",
+            // The Oric Atmos Handbook (1984), p. 157, for the 48K version 1.0.
+            Some("47870 BYTES FREE"),
+            "2",
+        ),
+        (
+            Model::Oric1Ram16K,
+            "basic10.rom",
+            BASIC10,
+            "ORIC EXTENDED BASIC V1.0",
+            // 32 KB fewer.
+            Some("15102 BYTES FREE"),
             "2",
         ),
         (
@@ -115,6 +126,7 @@ fn original_rom_profiles_boot_and_preserve_their_distinct_str_behaviour() {
             "basic11b.rom",
             BASIC11,
             "ORIC EXTENDED BASIC V1.1",
+            None,
             "32",
         ),
     ] {
@@ -124,6 +136,9 @@ fn original_rom_profiles_boot_and_preserve_their_distinct_str_behaviour() {
             boot.contains(banner) && boot.contains("Ready"),
             "{name}: wrong boot screen\n{boot}"
         );
+        if let Some(free) = free {
+            assert!(boot.contains(free), "{model:?}: not {free}\n{boot}");
+        }
         assert!(
             str_result_matches(&text, result),
             "{name}: wrong ROM-specific STR$ result\n{text}"
@@ -302,6 +317,8 @@ mod cassette_recording {
         for (model, name, hash) in [
             (Model::Atmos, "basic11b.rom", BASIC11),
             (Model::Oric1, "basic10.rom", BASIC10),
+            // `$5000` is `$1000` here.
+            (Model::Oric1Ram16K, "basic10.rom", BASIC10),
         ] {
             let rom = fixture(name, hash);
             let mut source = boot(model, &rom);
@@ -365,7 +382,7 @@ mod cassette_recording {
                 Err(ScriptError::Session(SessionError::Io(error))) if error.kind() == std::io::ErrorKind::AlreadyExists
             ));
             assert_eq!(std::fs::read(&old_tape).expect("original source"), original);
-            let path = exports.0.join(format!("{name}.tap"));
+            let path = exports.0.join(format!("{}.tap", model.variant_id()));
             let tick = source.machine().time();
             export(&mut source, &path).expect("export recording to a new TAP path");
             assert_eq!(source.machine().time(), tick);
@@ -415,6 +432,51 @@ mod cassette_recording {
                 text.lines().any(|line| line.trim() == "1234"),
                 "{name}: {text}"
             );
+        }
+    }
+
+    /// Both Oric-1s run the same ROM, so what it draws looks the same on each,
+    /// though the 16K machine holds it 32 KB lower.
+    #[test]
+    #[ignore = "FIXTURE: needs the verified BASIC 1.0 ROM in EMU198X_ORIC_REFERENCE_ROM_DIR"]
+    fn basic_draws_the_same_pictures_on_both_oric_1s() {
+        // No shifted characters: one typed at the wrong moment of this ROM's
+        // keyboard scan reads as the unshifted key.
+        const TEXT: [&str; 8] = [
+            "10 CLS",
+            "20 PAPER 4",
+            "30 INK 3",
+            "40 FOR I=1 TO 15",
+            "50 PRINT I,I/3",
+            "60 NEXT",
+            "LIST",
+            "RUN",
+        ];
+        const HIRES: [&str; 4] = ["HIRES", "CURSET 120,100,3", "CIRCLE 70,1", "DRAW 60,40,1"];
+        let rom = fixture("basic10.rom", BASIC10);
+        let [large, small] = [Model::Oric1, Model::Oric1Ram16K].map(|model| {
+            let mut session = boot(model, &rom);
+            [&TEXT[..], &HIRES, &["TEXT", "LIST"]].map(|lines| {
+                for line in lines {
+                    type_line(&mut session, line);
+                    session.run_frames(100).expect("run");
+                }
+                // Hide the cursor, whose flash has its own phase.
+                type_line(&mut session, "POKE 618,2");
+                session.run_frames(50).expect("run");
+                let machine = session.machine().machine().expect("live");
+                (machine.ula_mode(), machine.framebuffer().to_vec())
+            })
+        });
+        for (name, mode, (large, small)) in [
+            ("TEXT", 2, (&large[0], &small[0])),
+            ("HIRES", 6, (&large[1], &small[1])),
+            ("TEXT again", 2, (&large[2], &small[2])),
+        ] {
+            let ink = small.1.iter().filter(|&&pixel| pixel != small.1[0]);
+            assert!(ink.count() > 200, "{name}: a blank picture");
+            assert_eq!((large.0, small.0), (mode, mode), "{name}: mode");
+            assert!(large.1 == small.1, "{name}: picture");
         }
     }
 
