@@ -8,6 +8,7 @@ use emu198x_shell::{
 };
 
 use crate::input::apply_input_event;
+use crate::keyboard::Keyboard;
 use crate::machine::Oric;
 use crate::profiles::{Model, profile_for};
 use crate::snapshot;
@@ -19,47 +20,6 @@ const PIXEL_CLOCK_HZ: f64 = 6_000_000.0;
 const BIOS_SIZE: usize = 16 * 1024;
 const AUDIO_SAMPLE_RATE: u32 = 48_000;
 
-/// Characters the Oric puts on a shifted legend, paired with the keycap that
-/// carries them. Without this the machine could type only its unshifted
-/// keycaps, so every one of these was refused (#1206) — including `+`, which
-/// made `PRINT 2+3` untypeable.
-///
-/// Read off the machine, not off a layout diagram: all 64 cells were pressed
-/// with and without shift on a UK Atmos ROM and the echoed character taken
-/// from screen RAM. See `input.rs` for where that disagrees with MAME.
-const SHIFTED_LEGENDS: &[(char, &str)] = &[
-    ('!', "1"),
-    ('"', "2"),
-    ('_', "3"),
-    ('$', "4"),
-    ('%', "5"),
-    ('^', "6"),
-    ('&', "7"),
-    ('*', "8"),
-    ('(', "9"),
-    (')', "0"),
-    ('<', ","),
-    ('>', "."),
-    (':', ";"),
-    ('@', "'"),
-    ('|', "\\"),
-    ('~', "#"),
-    ('?', "/"),
-    ('+', "="),
-    ('{', "["),
-    ('}', "]"),
-];
-
-/// This machine's keyboard for the shared `press_key` / `type_string` tools:
-/// the standard layout, backed by this machine's own key-name resolver so a
-/// character it cannot type is refused rather than silently dropped (#1196).
-static KEYBOARD: emu198x_shell::StandardKeyboard = emu198x_shell::StandardKeyboard::with_legends(
-    emu198x_shell::STANDARD_KEY_TIMING,
-    crate::input::knows_key_name,
-    "shift",
-    SHIFTED_LEGENDS,
-);
-
 pub struct OricRuntime {
     profile: MachineProfile,
     model: Model,
@@ -68,6 +28,8 @@ pub struct OricRuntime {
     time: MachineTime,
     rgba_framebuffer: Vec<u8>,
     controller_cache: crate::input::ControllerCache,
+    /// What the keys type on the fitted ROM.
+    keyboard: Keyboard,
     tape_bytes: Option<Vec<u8>>,
     /// Whether the 6551 serial card is fitted; survives a rebuild.
     serial_card: bool,
@@ -84,6 +46,7 @@ impl OricRuntime {
             time: MachineTime::default(),
             rgba_framebuffer: vec![0; (FB_WIDTH * FB_HEIGHT * 4) as usize],
             controller_cache: crate::input::ControllerCache::default(),
+            keyboard: Keyboard::default(),
             tape_bytes: None,
             serial_card: false,
         }
@@ -129,6 +92,7 @@ impl OricRuntime {
                 reason: format!("ROM is {} bytes; expected {BIOS_SIZE}", bios.len()),
             });
         }
+        self.keyboard = Keyboard::from_rom(&bios).unwrap_or_default();
         self.bios_bytes = Some(bios);
         self.rebuild_machine();
         Ok(())
@@ -202,6 +166,11 @@ impl OricRuntime {
     pub(crate) fn set_machine(&mut self, machine: Option<Oric>) {
         if let Some(machine) = &machine {
             self.serial_card = machine.has_serial_port();
+            // The save carries its own ROM, unless an expansion has hidden it.
+            let rom: Vec<u8> = (0xC000..=0xFFFF).map(|addr| machine.peek(addr)).collect();
+            if let Some(keyboard) = Keyboard::from_rom(&rom) {
+                self.keyboard = keyboard;
+            }
         }
         self.machine = machine;
         self.update_rgba_framebuffer();
@@ -289,7 +258,7 @@ impl OricRuntime {
         }
         for event in host.input_events {
             if let Some(machine) = self.machine.as_mut() {
-                apply_input_event(machine, &mut self.controller_cache, event);
+                apply_input_event(machine, &self.keyboard, &mut self.controller_cache, event);
             }
         }
         while self.time < target {
@@ -428,7 +397,7 @@ impl MachineCore for OricRuntime {
     fn keyboard_target(&self) -> Option<&dyn emu198x_shell::KeyboardTarget> {
         self.machine
             .is_some()
-            .then_some(&KEYBOARD as &dyn emu198x_shell::KeyboardTarget)
+            .then_some(&self.keyboard as &dyn emu198x_shell::KeyboardTarget)
     }
 
     fn watch_target(&self) -> Option<&dyn emu198x_shell::WatchTarget> {
@@ -485,54 +454,5 @@ impl emu198x_shell::WatchTarget for OricRuntime {
                     })
                     .collect()
             })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::SHIFTED_LEGENDS;
-    use crate::input::knows_key_name;
-
-    /// A legend naming a key the layout does not have is refused rather than
-    /// typed, so a typo here costs a character and reports nothing. Check the
-    /// whole table resolves, and that shift itself does.
-    #[test]
-    fn every_legend_names_a_key_this_machine_has() {
-        assert!(knows_key_name("shift"), "the shift chord needs a shift key");
-        for (legend, key) in SHIFTED_LEGENDS {
-            assert!(
-                knows_key_name(key),
-                "legend {legend:?} names {key:?}, which the layout does not have"
-            );
-        }
-    }
-
-    /// Two legends on one keycap would mean the second is unreachable, and
-    /// two keycaps for one character means one of them is wrong.
-    #[test]
-    fn legends_are_one_to_one() {
-        let mut chars: Vec<char> = SHIFTED_LEGENDS.iter().map(|(c, _)| *c).collect();
-        chars.sort_unstable();
-        let before = chars.len();
-        chars.dedup();
-        assert_eq!(before, chars.len(), "a character is listed twice");
-
-        let mut keys: Vec<&str> = SHIFTED_LEGENDS.iter().map(|(_, k)| *k).collect();
-        keys.sort_unstable();
-        let before = keys.len();
-        keys.dedup();
-        assert_eq!(before, keys.len(), "a keycap carries two legends");
-    }
-
-    /// `+` is the one that made this visible: `PRINT 2+3` was untypeable, so
-    /// the machine could not be asked to do arithmetic at all (#1206).
-    #[test]
-    fn the_arithmetic_operators_are_reachable() {
-        for ch in ['+', '*', '(', ')', ':', '?', '<', '>'] {
-            assert!(
-                SHIFTED_LEGENDS.iter().any(|(c, _)| *c == ch),
-                "{ch:?} is still unreachable"
-            );
-        }
     }
 }
