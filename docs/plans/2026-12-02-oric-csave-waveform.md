@@ -19,7 +19,7 @@ The UK Atmos BASIC 1.1 ROM (SHA-256 `4ee38987c85ab007761cfd382f1c726c41a0a47dfdd
 In fast mode a one uses two 210-clock intervals and a zero uses 418 then 210 clocks. In slow mode a one uses sixteen 210-clock intervals and a zero uses eight 418-clock intervals. Both modes yielded a 259-byte leader, sync, the same file header and name, and the complete payload after validating start, parity, and stop bits. A fresh machine loaded each decoded stream with ordinary `CLOAD"X"` and recovered the exact bytes. The decoder rejected the CB2 trace and a PB7 trace with an invalid interval.
 
 ```sh
-cargo test --locked --release -p emu198x-machine-oric-atmos csave_memory_block_waveforms -- --ignored --nocapture
+cargo test --locked --release -p emu198x-common-oric csave_memory_block_waveforms -- --ignored --nocapture
 ```
 
 Set `EMU198X_ORIC_ATMOS_ROM` to the stock ROM if it is stored outside `~/.emu198x/roms/oric/oric.rom`. This probe exercises one completed memory-block recording per speed. BASIC programs, multiple files, restore during a pulse, and TAP export are covered in [the cassette recording plan](2026-12-02-oric-cassette-recording.md).
