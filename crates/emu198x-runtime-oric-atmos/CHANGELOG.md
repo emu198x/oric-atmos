@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.50.0](https://github.com/emu198x/oric-atmos/compare/emu198x-runtime-oric-atmos-v0.49.2...emu198x-runtime-oric-atmos-v0.50.0) - 2027-01-02
+
+### Added
+
+- [**breaking**] add a 16K Oric-1
+
 ## [0.49.2](https://github.com/emu198x/oric-atmos/compare/emu198x-runtime-oric-atmos-v0.49.1...emu198x-runtime-oric-atmos-v0.49.2) - 2027-01-02
 
 ### Fixed
