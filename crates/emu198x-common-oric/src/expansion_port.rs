@@ -34,12 +34,11 @@
 //! reach; only the peripheral moves them.
 //!
 //! Where nothing drives the bus — ROMDIS without MAP at `$C000-$FFFF`, or MAP
-//! below `$C000` — a read returns `$FF`, the same value this crate returns for
-//! absent RAM. No source states what an Oric's floating bus reads.
+//! below `$C000` — a read returns `$FF`. No source states what an Oric's floating bus reads.
 
 use serde::{Deserialize, Serialize};
 
-use super::OricAtmos;
+use super::OricCore;
 
 /// The expansion port's memory-map inputs, `true` meaning asserted.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -76,7 +75,7 @@ impl ExpansionLines {
     }
 }
 
-impl OricAtmos {
+impl<M, const RAM: usize> OricCore<M, RAM> {
     /// Drive the expansion port's ROMDIS line. Asserted, the internal ROM
     /// stops answering at `$C000-$FFFF`; the RAM beneath appears only with
     /// MAP asserted as well (`expansion_port.rs` gives the decode).
@@ -106,7 +105,7 @@ impl OricAtmos {
 
 #[cfg(test)]
 mod tests {
-    use crate::{OricAtmos, OricModel};
+    use crate::test_board::{OricAtmos, OricModel};
 
     /// A 16 KB ROM whose every byte reads `$4C` apart from the vectors,
     /// which send the 6502 to `$C000` (`JMP $C000`).

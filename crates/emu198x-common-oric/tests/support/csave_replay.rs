@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use super::{OricAtmos, OricModel};
+use super::test_board::{OricAtmos, OricModel};
 
 const START: u16 = 0x5000;
 const MARKER: [u8; 16] = [

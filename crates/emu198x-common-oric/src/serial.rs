@@ -28,14 +28,14 @@
 
 use emu198x_mos_acia_6551::{Acia6551, Acia6551Registers, XTAL_HZ};
 
-use super::{CPU_CLOCK_HZ, OricAtmos};
+use super::{CPU_CLOCK_HZ, OricCore};
 
 /// Whether `addr` is one of the card's four registers.
 pub(crate) fn is_acia_address(addr: u16) -> bool {
     (0x031C..=0x031F).contains(&addr)
 }
 
-impl OricAtmos {
+impl<M, const RAM: usize> OricCore<M, RAM> {
     /// The fitted ACIA, when `addr` selects it.
     pub(crate) fn acia_at(&mut self, addr: u16) -> Option<&mut Acia6551> {
         if is_acia_address(addr) {
@@ -142,7 +142,7 @@ impl OricAtmos {
 
 #[cfg(test)]
 mod tests {
-    use crate::{OricAtmos, OricModel};
+    use crate::test_board::{OricAtmos, OricModel};
 
     /// A 16 KB ROM holding `program` at `$C000`, with every vector pointing
     /// there.

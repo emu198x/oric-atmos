@@ -239,6 +239,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "edd0f118536f44f5ccd48bcb8b111bdc3de888b58c74639dfb034a357d0f206d"
 
 [[package]]
+name = "emu198x-common-oric"
+version = "0.1.0"
+dependencies = [
+ "emu198x-gi-ay-3-8912",
+ "emu198x-mos-6502",
+ "emu198x-mos-acia-6551",
+ "emu198x-mos-via-6522",
+ "postcard",
+ "serde",
+ "serde-big-array",
+]
+
+[[package]]
 name = "emu198x-gi-ay-3-8910"
 version = "0.6.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -261,13 +274,8 @@ dependencies = [
 name = "emu198x-machine-oric-atmos"
 version = "0.49.2"
 dependencies = [
- "emu198x-gi-ay-3-8912",
- "emu198x-mos-6502",
- "emu198x-mos-acia-6551",
- "emu198x-mos-via-6522",
- "postcard",
+ "emu198x-common-oric",
  "serde",
- "serde-big-array",
 ]
 
 [[package]]
