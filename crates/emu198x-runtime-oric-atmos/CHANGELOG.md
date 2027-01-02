@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.50.1](https://github.com/emu198x/oric-atmos/compare/emu198x-runtime-oric-atmos-v0.50.0...emu198x-runtime-oric-atmos-v0.50.1) - 2027-01-02
+
+### Fixed
+
+- keep the shift on a character typed during the Oric's keyboard scan
+- type the characters the fitted Oric ROM has on each key
+
 ## [0.50.0](https://github.com/emu198x/oric-atmos/compare/emu198x-runtime-oric-atmos-v0.49.2...emu198x-runtime-oric-atmos-v0.50.0) - 2027-01-02
 
 ### Added
