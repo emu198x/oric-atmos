@@ -81,18 +81,27 @@
 //!
 //! # Display rendering
 //!
-//! **Per-scanline**: `run_frame` runs the CPU a raster line at a time and
-//! renders each visible display line from RAM ($BB80 TEXT, $A000 HIRES,
-//! $B400 / $9800 charset) at the moment the beam scans it — so mid-frame
-//! changes (raster splits, per-line serial-attribute and TEXT/HIRES mode
-//! changes) land on the right rows. `raster` is the ULA's vertical counter:
-//! the 224 display lines are counts 0..224 and blanking and sync follow, so
-//! the frame ends when the counter resets.
+//! **Per character cell**: the ULA's 6-bit horizontal counter steps once per
+//! 1 µs CPU cycle. In counts 0 to 39 the ULA fetches that column's screen byte
+//! ($BB80 TEXT, $A000 HIRES) and then its glyph row ($B400 / $9800 charset),
+//! both in the low half of the 1 MHz clock. The 6502 has the high half, so a
+//! byte it writes in count N is the byte column N shows. The columns to the
+//! left keep what they had already fetched. `raster` is the ULA's vertical
+//! counter: the 224 display lines are counts 0..224 and blanking and sync
+//! follow, so the frame ends when the counter resets. Nothing on the board
+//! lets the 6502 read either counter, or the sync they make.
+//!
+//! The order within a cycle, the counts and the resets come from the gates of
+//! a decapped HCS 10017: Mike Brown, *The Oric 1/Atmos Unofficial ULA Guide*
+//! v2.00 (2018, corrected 2020), pp. 12-14, 18-21, 26-30 and 51-61. The
+//! counters go on addressing RAM through blanking, but the ULA then decodes no
+//! attributes (p. 61), so those fetches change nothing.
 //!
 //! **Serial attributes**: bytes `$00-$1F` in the screen image update one of
 //! the ULA's four 3-bit registers instead of rendering a glyph — ink, style
 //! (charset, double height, flash), paper, and mode. Ink, style and paper
-//! reset at the start of each line; **the mode register does not**. Codes
+//! reset before each line; **the mode register does not**. Each acts from the
+//! next column (an attribute cell shows its own new paper). Codes
 //! 24-31 set it: bit 2 selects HIRES, bit 1 selects 50 Hz (clear = 60 Hz).
 //! The BASIC ROM's `HIRES` and `TEXT` write `$1E` / `$1A` into the last
 //! screen cell (`$BFDF`) for the ULA to scan, then overwrite it; the mode
@@ -165,17 +174,18 @@ const CYCLES_PER_LINE: u32 = 64;
 /// 19 966-cycle VIA T1 period Oric software calibrates against real hardware
 /// is 312 × 64 less T1's two-cycle reload.
 const LINES_50HZ: u32 = 312;
-/// Lines per frame with the 50 Hz bit clear. Oricutron (`vid_maxrast =
-/// 260 + 4`) and Clock Signal (`PAL60Period = 264*64`) agree on 264. Brown's
-/// guide says 260 and prints no 60 Hz decode; no hardware measurement of the
-/// 60 Hz count is known, so 264 is the emulator consensus, not a verified
-/// fact.
+/// Lines per frame with the 50 Hz bit clear: the chip's second frame decode
+/// resets the vertical counter at count 264 (Brown's guide v2.00, pp. 21 and
+/// 54, from the decapped chip; v1.02 had given 260).
 const LINES_60HZ: u32 = 264;
 #[cfg(test)]
 const TICKS_PER_FRAME: u64 = (LINES_50HZ * CYCLES_PER_LINE) as u64;
 /// Display lines at the top of the vertical count. Brown's guide decodes
 /// vertical blank as `V5 AND V6 AND V7` — count 224.
 const DISPLAY_LINES: u32 = FB_HEIGHT;
+/// Columns the ULA shows, one per horizontal count; the guide decodes
+/// horizontal blank from count 40.
+const DISPLAY_COLUMNS: u32 = FB_WIDTH / 6;
 /// HIRES bitmap lines; the rest of a HIRES display is the text window.
 const HIRES_LINES: usize = 200;
 
@@ -202,8 +212,10 @@ const ORIC_PALETTE: [u32; 8] = [
     0xFFFF_FFFF, // 7: White
 ];
 
-/// Serial ULA state rebuilt from the start of every raster line.
-struct SerialAttributes {
+/// The ULA's ink, style and paper registers, which every raster line starts
+/// afresh. Part-way along a line they hold what the cells so far have set.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SerialAttributes {
     ink: u32,
     paper: u32,
     alternate_charset: bool,
@@ -248,8 +260,9 @@ struct JoyState {
 /// Fully serialisable for save-states: the 6502, the VIA 6522, the AY-3-8910
 /// PSG, RAM, and the framebuffer all carry live state. `ay_watch` is a
 /// host-side debug capture, not machine state, so it is skipped and defaults
-/// to `None` on restore. The runtime stores cassette recording separately so
-/// the machine payload remains compatible with existing snapshots.
+/// to `None` on restore. The runtime stores cassette recording and the line's
+/// serial attributes separately so the machine payload remains compatible with
+/// existing snapshots.
 #[derive(Serialize, Deserialize)]
 pub struct OricAtmos {
     cpu: M6502,
@@ -278,6 +291,10 @@ pub struct OricAtmos {
     /// attributes 24-31 as the ULA scans them, and — unlike ink, style and
     /// paper — never reset at the start of a line or frame.
     ula_mode: u8,
+    /// The ULA's other registers, as the cells fetched so far on this line
+    /// left them. The runtime stores them separately, like the recording.
+    #[serde(skip)]
+    attributes: SerialAttributes,
     /// The expansion port's ROMDIS and MAP inputs, as the peripheral drives
     /// them. See [`expansion_port`].
     expansion: ExpansionLines,
@@ -324,6 +341,7 @@ impl OricAtmos {
             frame_start: 0,
             raster: 0,
             ula_mode: MODE_POWER_ON,
+            attributes: SerialAttributes::default(),
             expansion: ExpansionLines::default(),
             ay_watch: None,
             tape: None,
@@ -388,26 +406,27 @@ impl OricAtmos {
         }
     }
 
-    /// Paint the raster line the machine has just finished and step to the
-    /// next.
+    /// Cycles the current raster line has run: the ULA's horizontal counter.
+    fn horizontal_count(&self) -> u32 {
+        (self.cpu_cycles - self.frame_start) as u32 - self.raster * CYCLES_PER_LINE
+    }
+
+    /// The ULA's half of the cycle, after the CPU's access: fetch and paint the
+    /// cell the horizontal counter has reached, then count.
     ///
-    /// Lines are rendered as the beam scans them, reading display RAM at the
-    /// moment each is scanned out, so mid-frame changes -- raster splits,
-    /// serial-attribute and TEXT/HIRES mode changes per line -- land on the
-    /// right rows. The 224-line display is the first 224 counts of the
-    /// vertical counter.
-    ///
-    /// The frame ends when the counter reaches the length the mode register
-    /// selects *now*: the ULA decodes the frame end combinationally from the
-    /// counter and the mode (Brown's guide, "VFRAME"), so a 60 Hz attribute
-    /// scanned during the display shortens that same frame.
-    ///
-    /// This used to live in `run_frame`'s loop, so a machine driven by the
-    /// debugger's instruction stepping painted nothing and handed back a
-    /// stale framebuffer (#1202).
-    fn finish_scanline(&mut self) {
-        if self.raster < DISPLAY_LINES {
-            self.render_scanline(self.raster as usize);
+    /// The frame ends when the vertical counter reaches the length the mode
+    /// register selects *now*: the ULA decodes the frame end combinationally
+    /// from the counter and the mode (Brown's guide, "VFRAME"), so a 60 Hz
+    /// attribute scanned during the display shortens that same frame.
+    #[inline]
+    fn finish_ula_cycle(&mut self) {
+        let column = self.horizontal_count();
+        if column < DISPLAY_COLUMNS && self.raster < DISPLAY_LINES {
+            self.fetch_cell(self.raster as usize, column as usize);
+        }
+        self.cpu_cycles += 1;
+        if column + 1 < CYCLES_PER_LINE {
+            return;
         }
         self.raster += 1;
         if self.raster >= self.frame_lines() {
@@ -417,8 +436,29 @@ impl OricAtmos {
         }
     }
 
+    /// The ULA's ink, style and paper registers part-way along a line.
+    #[must_use]
+    pub fn serial_attributes(&self) -> SerialAttributes {
+        self.attributes
+    }
+
+    /// Install the ULA registers from the runtime snapshot envelope.
+    pub fn restore_serial_attributes(&mut self, attributes: SerialAttributes) {
+        self.attributes = attributes;
+    }
+
+    /// Fetch the cells the beam has already passed on this line, for a
+    /// snapshot from a version that painted each line only when it ended.
+    pub fn rescan_line(&mut self) {
+        if self.raster < DISPLAY_LINES {
+            for column in 0..self.horizontal_count().min(DISPLAY_COLUMNS) {
+                self.fetch_cell(self.raster as usize, column as usize);
+            }
+        }
+    }
+
     /// Run the CPU ahead of the 6522 and the AY to the end of the frame, or
-    /// until the 6522 could change a pin, painting each line as it ends. An
+    /// until the 6522 could change a pin, painting each cell as it goes. An
     /// access to the 6522 brings both chips up to the CPU first, and ends the
     /// stretch.
     fn run_ahead(&mut self) {
@@ -447,8 +487,7 @@ impl OricAtmos {
                 return;
             }
             self.access_bus();
-            self.cpu_cycles += 1;
-            self.finish_passed_scanlines();
+            self.finish_ula_cycle();
             if self.frame_count != frame {
                 self.via.run(ran + 1);
                 self.psg.run(ran + 1);
@@ -505,14 +544,7 @@ impl OricAtmos {
         self.advance_acia();
         // The card's IRQ and the VIA's share the 6502's open-drain IRQ line.
         self.cpu.irq = self.via.irq || self.acia_irq();
-        self.cpu_cycles += 1;
-        self.finish_passed_scanlines();
-    }
-
-    fn finish_passed_scanlines(&mut self) {
-        while self.cpu_cycles >= self.frame_start + u64::from((self.raster + 1) * CYCLES_PER_LINE) {
-            self.finish_scanline();
-        }
+        self.finish_ula_cycle();
     }
 
     fn mem_read(&mut self, addr: u16) -> u8 {
@@ -739,9 +771,8 @@ impl OricAtmos {
         };
     }
 
-    /// Render the single display pixel-line `fb_y` (0..224) from the
-    /// current RAM. Called once per visible raster line so mid-frame
-    /// changes land on the right rows.
+    /// Fetch and paint column `col` of display line `fb_y` (0..224) from RAM as
+    /// it stands now.
     ///
     /// The address of each cell follows the mode register as it stands at
     /// that cell, so a mode attribute part-way along a line switches the rest
@@ -750,51 +781,49 @@ impl OricAtmos {
     /// lines are always text, which in HIRES puts the 3-row text window at
     /// `$BF68` at the bottom of the screen (Brown's guide: "a signal which
     /// identifies line 200 (the beginning of the text area)").
-    fn render_scanline(&mut self, fb_y: usize) {
-        let mut attrs = SerialAttributes::default();
-        for col in 0..40 {
-            let hires_mode = self.ula_mode & MODE_HIRES != 0;
-            let bitmap = hires_mode && fb_y < HIRES_LINES;
-            let addr = if bitmap {
-                0xA000 + fb_y * 40 + col
+    #[inline]
+    fn fetch_cell(&mut self, fb_y: usize, col: usize) {
+        if col == 0 {
+            self.attributes = SerialAttributes::default();
+        }
+        let hires_mode = self.ula_mode & MODE_HIRES != 0;
+        let bitmap = hires_mode && fb_y < HIRES_LINES;
+        let addr = if bitmap {
+            0xA000 + fb_y * 40 + col
+        } else {
+            0xBB80 + (fb_y / 8) * 40 + col
+        };
+        let byte = self.ram[addr];
+        let inverse = byte & 0x80 != 0;
+        let effective = byte & 0x7F;
+        if effective < 32 {
+            self.apply_serial_attribute(effective);
+            self.fill_scanline_cell(fb_y, col, self.attributes.paper);
+            return;
+        }
+        let attrs = self.attributes;
+        let pattern = if bitmap {
+            effective
+        } else {
+            // The character generator moves with the mode: $B400 in
+            // TEXT, $9800 in HIRES (the bitmap overlays $B400).
+            let standard_base = if hires_mode { 0x9800 } else { 0xB400 };
+            let charset_base = standard_base + usize::from(attrs.alternate_charset) * 0x400;
+            let font_row = if attrs.double_height {
+                (fb_y / 2) % 8
             } else {
-                0xBB80 + (fb_y / 8) * 40 + col
+                fb_y % 8
             };
-            let byte = self.ram[addr];
-            let inverse = byte & 0x80 != 0;
-            let effective = byte & 0x7F;
-            if effective < 32 {
-                self.apply_serial_attribute(effective, &mut attrs);
-                self.fill_scanline_cell(fb_y, col, attrs.paper);
-                continue;
-            }
-            let pattern = if bitmap {
-                effective
-            } else {
-                // The character generator moves with the mode: $B400 in
-                // TEXT, $9800 in HIRES (the bitmap overlays $B400).
-                let standard_base = if hires_mode { 0x9800 } else { 0xB400 };
-                let charset_base = standard_base + usize::from(attrs.alternate_charset) * 0x400;
-                let font_row = if attrs.double_height {
-                    (fb_y / 2) % 8
-                } else {
-                    fb_y % 8
-                };
-                self.ram
-                    .get(charset_base + effective as usize * 8 + font_row)
-                    .copied()
-                    .unwrap_or(0)
-            } & self.flash_mask(attrs.flash);
-            let (fg, bg) = if inverse {
-                (attrs.paper, attrs.ink)
-            } else {
-                (attrs.ink, attrs.paper)
-            };
-            for bit in 0..6 {
-                let fb_x = col * 6 + bit;
-                let pixel = if pattern & (0x20 >> bit) != 0 { fg } else { bg };
-                self.framebuffer[fb_y * FB_WIDTH as usize + fb_x] = pixel;
-            }
+            self.ram[charset_base + effective as usize * 8 + font_row]
+        } & self.flash_mask(attrs.flash);
+        let (fg, bg) = if inverse {
+            (attrs.paper, attrs.ink)
+        } else {
+            (attrs.ink, attrs.paper)
+        };
+        let start = fb_y * FB_WIDTH as usize + col * 6;
+        for (bit, pixel) in self.framebuffer[start..start + 6].iter_mut().enumerate() {
+            *pixel = if pattern & (0x20 >> bit) != 0 { fg } else { bg };
         }
     }
 
@@ -817,7 +846,8 @@ impl OricAtmos {
         }
     }
 
-    fn apply_serial_attribute(&mut self, attr: u8, attrs: &mut SerialAttributes) {
+    fn apply_serial_attribute(&mut self, attr: u8) {
+        let attrs = &mut self.attributes;
         match attr {
             0..=7 => attrs.ink = ORIC_PALETTE[attr as usize],
             8..=15 => {
@@ -1126,6 +1156,15 @@ mod tests {
         );
     }
 
+    impl OricAtmos {
+        /// Paint display line `fb_y` from RAM as it stands.
+        fn scan_line(&mut self, fb_y: usize) {
+            for column in 0..40 {
+                self.fetch_cell(fb_y, column);
+            }
+        }
+    }
+
     fn trap_rom() -> Vec<u8> {
         // 16 KB ROM mapped to $C000-$FFFF. JMP self at $C000 for the
         // reset vector to land safely.
@@ -1216,8 +1255,8 @@ mod tests {
     }
 
     #[test]
-    fn render_scanline_reads_its_own_character_row() {
-        // The per-scanline renderer must read each line's row from RAM
+    fn a_line_reads_its_own_character_row() {
+        // The renderer must read each line's row from RAM
         // independently — the basis for raster effects. TEXT mode is the
         // power-on mode. A "paper = colour 1" serial-attribute
         // byte ($11) as cell 0 of character row 5 paints that cell.
@@ -1225,12 +1264,51 @@ mod tests {
         sys.ram[0xBB80 + 5 * 40] = 0x11;
 
         // A scanline inside row 5 (fb_y 40..48) picks up that byte…
-        sys.render_scanline(40);
+        sys.scan_line(40);
         assert_eq!(sys.framebuffer[40 * FB_WIDTH as usize], ORIC_PALETTE[1]);
 
         // …a scanline in a different row does not.
-        sys.render_scanline(32);
+        sys.scan_line(32);
         assert_ne!(sys.framebuffer[32 * FB_WIDTH as usize], ORIC_PALETTE[1]);
+    }
+
+    /// The CPU has the first half of each cycle and the ULA the second, so a
+    /// byte stored in horizontal count N is the one column N shows, and a
+    /// column the beam has passed waits for the next line (Brown's guide
+    /// v2.00, pp. 14, 18 and 51). The delay walks the store across the line.
+    #[test]
+    fn a_store_shows_on_its_own_line_only_ahead_of_the_beam() {
+        const COLUMN: usize = 20;
+        let mut counts = [false; 64];
+        for delay in 0..64 {
+            let mut rom = trap_rom();
+            let mut code = vec![0xEA; delay / 2];
+            if delay % 2 == 1 {
+                code.extend([0xA5, 0x00]); // LDA $00: one cycle more than NOP
+            }
+            store(&mut code, 0x11, 0xBB80 + COLUMN as u16); // red paper
+            let [low, high] = (0xC000 + code.len() as u16).to_le_bytes();
+            code.extend([0x4C, low, high]);
+            rom[..code.len()].copy_from_slice(&code);
+
+            let mut sys = OricAtmos::new(rom, OricModel::Atmos);
+            while sys.ram[0xBB80 + COLUMN] == 0 {
+                sys.tick_cpu_cycle();
+            }
+            let stored = sys.cpu_cycles as usize - 1;
+            let (line, count) = (stored / 64, stored % 64);
+            counts[count] = true;
+            sys.run_frame();
+
+            let paper = |line: usize, column: usize| {
+                sys.framebuffer[line * FB_WIDTH as usize + column * 6] == ORIC_PALETTE[1]
+            };
+            assert_eq!(paper(line, COLUMN), count <= COLUMN, "count {count}");
+            assert!(!paper(line, COLUMN - 1), "nothing to its left");
+            assert!(paper(line + 1, COLUMN), "the next line has it");
+            assert!(paper(line + 1, COLUMN + 1), "and carries it on");
+        }
+        assert!(counts.iter().filter(|seen| **seen).count() > 60);
     }
 
     #[test]
@@ -1242,7 +1320,7 @@ mod tests {
         text.ram[0xBB81] = glyph as u8;
         text.ram[0xB400 + glyph * 8] = 0;
         text.ram[0xB800 + glyph * 8] = 0x20;
-        text.render_scanline(0);
+        text.scan_line(0);
         assert_eq!(text.framebuffer[6], ORIC_PALETTE[7]);
 
         let mut hires = OricAtmos::new(trap_rom(), OricModel::Atmos);
@@ -1251,7 +1329,7 @@ mod tests {
         hires.ram[0xBF69] = glyph as u8;
         hires.ram[0x9800 + glyph * 8] = 0;
         hires.ram[0x9C00 + glyph * 8] = 0x20;
-        hires.render_scanline(200);
+        hires.scan_line(200);
         assert_eq!(
             hires.framebuffer[200 * FB_WIDTH as usize + 6],
             ORIC_PALETTE[7]
@@ -1292,8 +1370,8 @@ mod tests {
         sys.ram[0x9800 + glyph * 8] = 0x20;
         sys.ram[0xA000] = 0x40; // blank bitmap byte
 
-        sys.render_scanline(200);
-        sys.render_scanline(0);
+        sys.scan_line(200);
+        sys.scan_line(0);
         assert_eq!(sys.framebuffer[200 * FB_WIDTH as usize], ORIC_PALETTE[7]);
         assert_eq!(sys.framebuffer[0], ORIC_PALETTE[0]);
     }
@@ -1305,7 +1383,7 @@ mod tests {
         let mut sys = OricAtmos::new(trap_rom(), OricModel::Atmos);
         sys.ram[0xBB80] = 0x1E; // HIRES, 50 Hz
         sys.ram[0xA001] = 0x7F; // bitmap line 0, column 1
-        sys.render_scanline(0);
+        sys.scan_line(0);
         assert_eq!(sys.ula_mode(), MODE_HIRES | MODE_50HZ);
         assert_eq!(sys.framebuffer[6], ORIC_PALETTE[7]);
     }
@@ -1373,8 +1451,8 @@ mod tests {
         sys.ram[row + 1] = glyph as u8;
         sys.ram[0xB400 + glyph * 8 + 4] = 0x20;
 
-        sys.render_scanline(8);
-        sys.render_scanline(9);
+        sys.scan_line(8);
+        sys.scan_line(9);
         assert_eq!(sys.framebuffer[8 * FB_WIDTH as usize + 6], ORIC_PALETTE[7]);
         assert_eq!(sys.framebuffer[9 * FB_WIDTH as usize + 6], ORIC_PALETTE[7]);
     }
@@ -1388,11 +1466,11 @@ mod tests {
         sys.ram[0xB400 + glyph * 8] = 0x20;
 
         sys.frame_count = 0;
-        sys.render_scanline(0);
+        sys.scan_line(0);
         assert_eq!(sys.framebuffer[6], ORIC_PALETTE[0]);
 
         sys.frame_count = 0x10;
-        sys.render_scanline(0);
+        sys.scan_line(0);
         assert_eq!(sys.framebuffer[6], ORIC_PALETTE[7]);
     }
 
@@ -1404,10 +1482,10 @@ mod tests {
         sys.ram[0xA001] = 0x20;
 
         sys.frame_count = 0;
-        sys.render_scanline(0);
+        sys.scan_line(0);
         assert_eq!(sys.framebuffer[6], ORIC_PALETTE[0]);
         sys.frame_count = 0x10;
-        sys.render_scanline(0);
+        sys.scan_line(0);
         assert_eq!(sys.framebuffer[6], ORIC_PALETTE[7]);
     }
 

@@ -25,9 +25,10 @@ This is a whole machine, not a chip. The crates split it like this:
   machine profiles, input, media loading, snapshots and cassette recording.
 
 The AY-3-8912 is not directly addressable. VIA port A carries its data bus,
-CA2 drives BC1 and CB2 drives BDIR. The ULA renders the display line by line
-from RAM as the beam scans it, with serial attributes, so mid-frame changes
-land on the right rows. The frame length follows the ULA's 50 or 60 Hz bit.
+CA2 drives BC1 and CB2 drives BDIR. The ULA fetches each character cell from
+RAM as the beam reaches it, with serial attributes, so a program that changes
+the screen part-way along a line affects only the cells still to come. The
+frame length follows the ULA's 50 or 60 Hz bit.
 
 Both models have 64 KB of DRAM, 48 KB of it below the 16 KB BASIC and OS ROM at
 `$C000-$FFFF`. An expansion peripheral can hide the ROM and reach the RAM under
@@ -47,9 +48,9 @@ with the shared script or MCP command:
 ```
 
 Export creates a new file. A TAP can contain several completed recordings, and
-files saved at either speed load with ordinary `CLOAD`. Version-9 snapshots
-preserve the original signal, including an active recording. Version-8
-snapshots still load and start with an empty recorder. Save a snapshot before
+files saved at either speed load with ordinary `CLOAD`. Snapshots preserve the
+original signal, including an active recording. Version-8 and version-9
+snapshots still load; version 8 starts with an empty recorder. Save a snapshot before
 a hard reset to keep the recording. Signals without supported ROM framing, and
 Atmos `STORE` arrays, stay in the snapshot when TAP export fails.
 
@@ -96,7 +97,7 @@ are present locally. The runtime's tests check each ROM by SHA-256 before use.
 | Tape playback | Oricutron's `tape.c` is named as the precedent for the pulse timings. It is an implementation, not a measurement |
 | AY-through-VIA wiring | The Oric-1 48K schematic and the Oric Products International service manual (1984), p. 53 and pp. 16-20, as the source cites them |
 | Expansion port lines | Mike Brown's *The Oric 1/Atmos Unofficial ULA Guide* v1.02, and *The Oric-1 Companion*, p. 111, as the source cites them |
-| Display timing and no CPU contention | The same ULA guide, "Memory Multiplex". The raster size follows MAME's `oric.cpp` |
+| Display timing, character-cell fetches and no CPU contention | Version 2.00 of the same guide (2018, corrected 2020), which traces the gates of a decapped ULA. The raster size follows MAME's `oric.cpp` |
 | Serial card | Euphoric's address convention and Oricutron's behaviour, consulted for facts only |
 | Snapshots, firmware identity, model switching | The crates' own behaviour; the tests name no outside source |
 
@@ -107,13 +108,9 @@ hardware. No test here compares the crates with a recording from a real Oric.
 
 Every Emu198x chip shares one issue tracker, in the
 [emulator's repository](https://github.com/emu198x/emu198x/issues?q=is%3Aissue%20is%3Aopen%20label%3Achip%3Aoric-atmos),
-where this machine's issues carry the `chip:oric-atmos` label. This list was
-last checked against it on 10 December 2026.
-
-- **The display samples a whole scanline at its start.** The renderer reads
-  display RAM once per line, not at the ULA's character-cell fetch times. The
-  issue asks for sampling at the fetch time.
-  ([emu198x#2543](https://github.com/emu198x/emu198x/issues/2543))
+where this machine's issues carry the `chip:oric-atmos` label. None was open
+for a wrong behaviour on 2 January 2027; the gaps are under
+[Not modelled](#not-modelled).
 
 ## Uncertainties
 
