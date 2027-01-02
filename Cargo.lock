@@ -271,6 +271,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "emu198x-machine-oric-1-16k"
+version = "0.1.0"
+dependencies = [
+ "emu198x-common-oric",
+ "postcard",
+ "serde",
+]
+
+[[package]]
 name = "emu198x-machine-oric-atmos"
 version = "0.49.2"
 dependencies = [
